@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -34,6 +36,8 @@ import androidx.core.content.ContextCompat
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+
+    private var pkgFilesState = mutableStateOf(listPkgFiles())
 
     private val pkgPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -53,14 +57,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestStoragePermissionOnLaunch()
+        pkgFilesState.value = listPkgFiles()
 
         setContent {
             MaterialTheme {
                 Pgps4HomeScreen(
+                    pkgFiles = pkgFilesState.value,
+                    onRefreshPkgs = { pkgFilesState.value = listPkgFiles() },
                     onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) }
                 )
             }
         }
+    }
+
+    private fun listPkgFiles(): List<String> {
+        val dir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
+        if (!dir.exists()) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile }
+            ?.sortedBy { it.name.lowercase() }
+            ?.map { it.name }
+            ?: emptyList()
     }
 
     private fun requestStoragePermissionOnLaunch() {
@@ -106,6 +123,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 runOnUiThread {
+                    pkgFilesState.value = listPkgFiles()
                     Toast.makeText(this, "Imported: ${target.name}", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
@@ -119,9 +137,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Pgps4HomeScreen(
+    pkgFiles: List<String>,
+    onRefreshPkgs: () -> Unit,
     onImportPkgClick: () -> Unit
 ) {
-    var statusMessage by remember { mutableStateOf("Inbuilt Runtime: Ready") }
+    var statusMessage by remember { mutableStateOf("Runtime: ARM64 + FEX (Inbuilt Default)") }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -139,8 +159,23 @@ private fun Pgps4HomeScreen(
                 Button(onClick = onImportPkgClick) {
                     Text("Import PKG")
                 }
-                Button(onClick = { statusMessage = "Inbuilt Runtime: Default Active" }) {
-                    Text("Check Runtime")
+                Button(onClick = {
+                    statusMessage = "Runtime: ARM64 + FEX Ready"
+                    onRefreshPkgs()
+                }) {
+                    Text("Refresh")
+                }
+            }
+
+            Text(text = "Imported PKGs (${pkgFiles.size}):", style = MaterialTheme.typography.titleMedium)
+
+            if (pkgFiles.isEmpty()) {
+                Text(text = "Koi PKG file nahi mili.")
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(pkgFiles) { fileName ->
+                        Text(text = "• $fileName")
+                    }
                 }
             }
         }

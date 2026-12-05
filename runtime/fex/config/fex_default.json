@@ -1,0 +1,6 @@
+{
+  "arch": "arm64",
+  "backend": "fex",
+  "pkg_dir": "/sdcard/PGPS4/pkg",
+  "runtime_mode": "inbuilt-default"
+}
