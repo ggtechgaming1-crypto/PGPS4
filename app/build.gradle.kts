@@ -5,6 +5,14 @@ plugins {
 }
 
 android {
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("pgps4_debug.keystore")
+            storePassword = "pgps4debug"
+            keyAlias = "pgps4debug"
+            keyPassword = "pgps4debug"
+        }
+    }
     namespace = "com.ggtech.pgps4"
     compileSdk = 35
 

@@ -3,6 +3,7 @@ package com.ggtech.pgps4
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -53,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -98,6 +102,12 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var activeRenderSurface: Surface? = null
+
+    @Volatile
+    private var activeGameSurface: Surface? = null
+
+    @Volatile
+    private var gameSessionActive = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val statsPollRunnable = object : Runnable {
@@ -240,8 +250,14 @@ class MainActivity : ComponentActivity() {
                         sessionStatus = gameSessionStatusState.value,
                         fexBridgeNote = fexBridgeNoteState.value,
                         sessionLog = gameSessionLogState.value,
-                        onSurfaceReady = { surf -> launchGameOnSurface(playingBin, surf) },
-                        onSurfaceDestroyed = { stopGameSurfaceOnly() },
+                        onSurfaceReady = { surf ->
+                            activeGameSurface = surf
+                            launchGameOnSurface(playingBin, surf)
+                        },
+                        onSurfaceDestroyed = {
+                            activeGameSurface = null
+                            stopGameSurfaceOnly()
+                        },
                         onTouchMaskChange = { maskBit, held -> updateTouchOverlayMask(maskBit, held) },
                         onExitClick = { exitGameSession() }
                     )
@@ -336,9 +352,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && playingBinState.value != null) {
+            applySystemBars(hide = true)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        if (playingBinState.value == null) {
+        val bin = playingBinState.value
+        if (bin != null) {
+            applySystemBars(hide = true)
+            val surf = activeGameSurface
+            if (!gameSessionActive && surf != null && surf.isValid) {
+                launchGameOnSurface(bin, surf)
+            }
+        } else {
             refreshHardwareInfo()
             refreshPermissionAndFiles()
         }
@@ -355,8 +385,32 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         stopVulkanRenderLoop()
         mainHandler.removeCallbacks(sessionPollRunnable)
+        gameSessionActive = false
         GameBootManager.stopSession()
         super.onDestroy()
+    }
+
+    private fun applySystemBars(hide: Boolean) {
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, !hide)
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (hide) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun setImmersiveGameplayMode(enabled: Boolean) {
+        applySystemBars(hide = enabled)
+        requestedOrientation = if (enabled) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
 
     private fun enterGamePlayMode() {
@@ -370,16 +424,19 @@ class MainActivity : ComponentActivity() {
         gameSessionStatusState.value = "Loading FSELF & Linking Orbis HLE..."
         gameSessionLogState.value = "[Boot] Preparing ${bin.sfoTitle ?: bin.name}..."
         fexBridgeNoteState.value = "FEX CPU Bridge: Checking..."
+        setImmersiveGameplayMode(true)
         playingBinState.value = bin
     }
 
     private fun launchGameOnSurface(bin: Ps4BinaryInfo, surface: Surface) {
         if (!surface.isValid) return
+        gameSessionActive = true
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
             val res = GameBootManager.startSession(bin, rootDir, filesDir, surface)
             runOnUiThread {
                 if (playingBinState.value == null) {
+                    gameSessionActive = false
                     GameBootManager.stopSession()
                     return@runOnUiThread
                 }
@@ -392,6 +449,7 @@ class MainActivity : ComponentActivity() {
                         mainHandler.postDelayed(sessionPollRunnable, 350L)
                     },
                     onFailure = { err ->
+                        gameSessionActive = false
                         gameSessionStatusState.value = "Boot Failed: ${err.message}"
                         gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
                         Toast.makeText(this, "Boot failed: ${err.message}", Toast.LENGTH_LONG).show()
@@ -403,14 +461,18 @@ class MainActivity : ComponentActivity() {
 
     private fun stopGameSurfaceOnly() {
         mainHandler.removeCallbacks(sessionPollRunnable)
+        gameSessionActive = false
         GameBootManager.stopSession()
     }
 
     private fun exitGameSession() {
         mainHandler.removeCallbacks(sessionPollRunnable)
         touchOverlayMask = 0
+        gameSessionActive = false
+        activeGameSurface = null
         GameBootManager.stopSession()
         playingBinState.value = null
+        setImmersiveGameplayMode(false)
         syncControllerToNative(controllerState.value)
     }
 

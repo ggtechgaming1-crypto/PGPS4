@@ -9,12 +9,14 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,21 +78,29 @@ fun GamePlayScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Full-screen live Vulkan VideoOut Surface
+        // Edge-to-edge live Vulkan VideoOut Surface
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
+                    var launchedW = 0
+                    var launchedH = 0
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
-                            onSurfaceReady(holder.surface)
                         }
 
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            if (width > 0 && height > 0 && (width != launchedW || height != launchedH)) {
+                                launchedW = width
+                                launchedH = height
+                                onSurfaceReady(holder.surface)
+                            }
                         }
 
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            launchedW = 0
+                            launchedH = 0
                             onSurfaceDestroyed()
                         }
                     })
@@ -97,137 +108,151 @@ fun GamePlayScreen(
             }
         )
 
-        // Top HUD Overlay
-        Column(
+        // Safe-inset container keeps HUD & touch controls clear of status bar, cutout, and nav bar
+        Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Color(0xAA080D18))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .safeDrawingPadding()
         ) {
+            // Compact Top HUD Bar (Landscape-ready single-row layout)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xB3080D18))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
                     Text(
-                        text = gameTitle,
+                        text = "$gameTitle  •  $sessionStatus",
                         color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = sessionStatus,
-                        color = Color(0xFF7CE8FF),
-                        fontSize = 11.sp
+                        text = fexBridgeNote,
+                        color = Color(0xFF9EC5FF),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(onClick = { showLogPanel = !showLogPanel }) {
-                        Text(if (showLogPanel) "Hide Log" else "Log", fontSize = 11.sp)
-                    }
-                    Button(onClick = { showControls = !showControls }) {
-                        Text(if (showControls) "Hide Pad" else "Pad", fontSize = 11.sp)
-                    }
-                    Button(onClick = onExitClick) {
-                        Text("Exit", fontSize = 11.sp)
-                    }
+                    Button(
+                        onClick = { showLogPanel = !showLogPanel },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text(if (showLogPanel) "Hide Log" else "Log", fontSize = 11.sp) }
+                    Button(
+                        onClick = { showControls = !showControls },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text(if (showControls) "Hide Pad" else "Pad", fontSize = 11.sp) }
+                    Button(
+                        onClick = onExitClick,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text("Exit", fontSize = 11.sp) }
                 }
             }
-            Text(
-                text = fexBridgeNote,
-                color = Color(0xFFB5C7E8),
-                fontSize = 10.sp
-            )
-        }
 
-        // Toggleable Live Boot / HLE Log Drawer
-        if (showLogPanel) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth(0.92f)
-                    .height(260.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xDC0B1220))
-                    .border(1.dp, Color(0xFF3A7AFE), RoundedCornerShape(10.dp))
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = sessionLog,
-                    color = Color(0xFFD9ECFF),
-                    fontSize = 11.sp,
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                )
-            }
-        }
-
-        // Bottom DualShock 4 Touch Controls Overlay
-        if (showControls) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Shoulder Triggers + Share/Options
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Toggleable Live Boot / HLE Log Drawer
+            if (showLogPanel) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.86f)
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xE00B1220))
+                        .border(1.dp, Color(0xFF3A7AFE), RoundedCornerShape(10.dp))
+                        .padding(10.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Ds4TouchButton("L2", width = 52.dp, height = 36.dp) { onTouchMaskChange(OrbisTouchMasks.L2, it) }
-                        Ds4TouchButton("L1", width = 52.dp, height = 36.dp) { onTouchMaskChange(OrbisTouchMasks.L1, it) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Ds4TouchButton("SHR", width = 48.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.SHARE, it) }
-                        Ds4TouchButton("OPT", width = 48.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.OPTIONS, it) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Ds4TouchButton("R1", width = 52.dp, height = 36.dp) { onTouchMaskChange(OrbisTouchMasks.R1, it) }
-                        Ds4TouchButton("R2", width = 52.dp, height = 36.dp) { onTouchMaskChange(OrbisTouchMasks.R2, it) }
-                    }
+                    Text(
+                        text = sessionLog,
+                        color = Color(0xFFD9ECFF),
+                        fontSize = 11.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
                 }
+            }
 
-                // D-Pad (Left) and PS4 Face Buttons (Right)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Ergonomic Landscape DualShock 4 Overlay
+            if (showControls) {
+                // Left Cluster: L2/L1 + D-Pad
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 14.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Ds4TouchButton("L2", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.L2, it) }
+                        Ds4TouchButton("L1", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.L1, it) }
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Ds4TouchButton("UP", width = 52.dp, height = 44.dp) { onTouchMaskChange(OrbisTouchMasks.D_UP, it) }
+                        Ds4TouchButton("UP", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_UP, it) }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Ds4TouchButton("LT", width = 52.dp, height = 44.dp) { onTouchMaskChange(OrbisTouchMasks.D_LEFT, it) }
-                            Spacer(modifier = Modifier.width(24.dp))
-                            Ds4TouchButton("RT", width = 52.dp, height = 44.dp) { onTouchMaskChange(OrbisTouchMasks.D_RIGHT, it) }
+                            Ds4TouchButton("LT", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_LEFT, it) }
+                            Spacer(modifier = Modifier.width(22.dp))
+                            Ds4TouchButton("RT", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_RIGHT, it) }
                         }
-                        Ds4TouchButton("DN", width = 52.dp, height = 44.dp) { onTouchMaskChange(OrbisTouchMasks.D_DOWN, it) }
+                        Ds4TouchButton("DN", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_DOWN, it) }
                     }
+                }
 
+                // Bottom-Center: Share & Options
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Ds4TouchButton("SHR", width = 50.dp, height = 30.dp) { onTouchMaskChange(OrbisTouchMasks.SHARE, it) }
+                    Ds4TouchButton("OPT", width = 50.dp, height = 30.dp) { onTouchMaskChange(OrbisTouchMasks.OPTIONS, it) }
+                }
+
+                // Right Cluster: R1/R2 + PS4 Face Buttons
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Ds4TouchButton("R1", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.R1, it) }
+                        Ds4TouchButton("R2", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.R2, it) }
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Ds4TouchButton("△", width = 50.dp, height = 50.dp, circle = true, accent = Color(0xFF2ED573)) {
+                        Ds4TouchButton("△", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFF2ED573)) {
                             onTouchMaskChange(OrbisTouchMasks.TRIANGLE, it)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                            Ds4TouchButton("□", width = 50.dp, height = 50.dp, circle = true, accent = Color(0xFFFF6B9D)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+                            Ds4TouchButton("□", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFFFF6B9D)) {
                                 onTouchMaskChange(OrbisTouchMasks.SQUARE, it)
                             }
-                            Ds4TouchButton("○", width = 50.dp, height = 50.dp, circle = true, accent = Color(0xFFFF4757)) {
+                            Ds4TouchButton("○", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFFFF4757)) {
                                 onTouchMaskChange(OrbisTouchMasks.CIRCLE, it)
                             }
                         }
-                        Ds4TouchButton("✕", width = 50.dp, height = 50.dp, circle = true, accent = Color(0xFF3B82F6)) {
+                        Ds4TouchButton("✕", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFF3B82F6)) {
                             onTouchMaskChange(OrbisTouchMasks.CROSS, it)
                         }
                     }
@@ -240,15 +265,15 @@ fun GamePlayScreen(
 @Composable
 private fun Ds4TouchButton(
     label: String,
-    width: Dp = 54.dp,
-    height: Dp = 46.dp,
+    width: Dp = 50.dp,
+    height: Dp = 44.dp,
     circle: Boolean = false,
     accent: Color = Color(0xFF3A7AFE),
     onHoldChange: (Boolean) -> Unit
 ) {
     var pressed by remember { mutableStateOf(false) }
     val shape = if (circle) CircleShape else RoundedCornerShape(10.dp)
-    val bg = if (pressed) accent.copy(alpha = 0.80f) else Color(0x99121826)
+    val bg = if (pressed) accent.copy(alpha = 0.80f) else Color(0x88121826)
     Box(
         modifier = Modifier
             .size(width = width, height = height)
