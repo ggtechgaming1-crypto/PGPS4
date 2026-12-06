@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private var selectedPkgState = mutableStateOf<PkgInfo?>(null)
     private var unpackedGamesState = mutableStateOf<List<Ps4BinaryInfo>>(emptyList())
     private var inspectedBinState = mutableStateOf<Ps4BinaryInfo?>(null)
+    private var matchedNidsState = mutableStateOf<List<OrbisNidEntry>>(emptyList())
     private var elfLoaderResultState = mutableStateOf("Not tested yet")
     private var vfsState = mutableStateOf<Ps4VfsState?>(null)
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
@@ -70,12 +71,15 @@ class MainActivity : ComponentActivity() {
     private var nativeInfoState = mutableStateOf("Native:Pending")
     private var jitCpuInfoState = mutableStateOf("JIT/CPU:Pending")
     private var guestVaInfoState = mutableStateOf("GuestVA:Pending")
+    private var fastmemResultState = mutableStateOf("FastmemTrap:Not run yet")
     private var vulkanInfoState = mutableStateOf("Vulkan:Pending")
     private var vulkanPs4CompatState = mutableStateOf("PS4-Vulkan:Pending")
+    private var spirvComputeResultState = mutableStateOf("SPIRV-Compute:Not run yet")
     private var vulkanLoopRunningState = mutableStateOf(false)
     private var vulkanLoopStatsState = mutableStateOf("Loop:Idle")
-    private var vramBenchResultState = mutableStateOf("VRAM Bench: Not run yet")
+    private var vramBenchResultState = mutableStateOf("VRAM Bench:Not run yet")
     private var audioInfoState = mutableStateOf("AAudio:Pending")
+    private var preflightReportTextState = mutableStateOf("Tap 'Preflight Report' to run & export checklist.")
     private var controllerState = mutableStateOf(DualShockState())
     private var nativePadPacketState = mutableStateOf("NativePad:Idle")
     private var selectedTreeUri: Uri? = null
@@ -139,7 +143,8 @@ class MainActivity : ComponentActivity() {
                 val info = Ps4ElfInspector.inspectUri(contentResolver, uri)
                 runOnUiThread {
                     inspectedBinState.value = info
-                    elfLoaderResultState.value = "Inspect URI mode (copy to /sdcard/PGPS4/games for native mmap dry-run)"
+                    matchedNidsState.value = emptyList()
+                    elfLoaderResultState.value = "Inspect URI mode (copy to /sdcard/PGPS4/games for mmap + NID scan)"
                     Toast.makeText(
                         this,
                         "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs, ${info.detectedModules.size} mods)",
@@ -240,12 +245,15 @@ class MainActivity : ComponentActivity() {
                         nativeInfo = nativeInfoState.value,
                         jitCpuInfo = jitCpuInfoState.value,
                         guestVaInfo = guestVaInfoState.value,
+                        fastmemResult = fastmemResultState.value,
                         vulkanInfo = vulkanInfoState.value,
                         vulkanPs4Compat = vulkanPs4CompatState.value,
+                        spirvComputeResult = spirvComputeResultState.value,
                         vulkanLoopRunning = vulkanLoopRunningState.value,
                         vulkanLoopStats = vulkanLoopStatsState.value,
                         vramBenchResult = vramBenchResultState.value,
                         audioInfo = audioInfoState.value,
+                        preflightReportText = preflightReportTextState.value,
                         onSurfaceChanged = { surf ->
                             if (surf == null && vulkanLoopRunningState.value) {
                                 stopVulkanRenderLoop()
@@ -259,6 +267,8 @@ class MainActivity : ComponentActivity() {
                                 startVulkanRenderLoop()
                             }
                         },
+                        onRunSpirvCompute = { runSpirvComputePipelineTest() },
+                        onRunFastmemTrap = { runFastmemTrapTest() },
                         onRunVramBench = { runVramBandwidthBench() },
                         onPlayAudioTone = { runAudioToneTest() },
                         controllerState = controllerState.value,
@@ -275,11 +285,13 @@ class MainActivity : ComponentActivity() {
                         selectedPkg = selectedPkgState.value,
                         unpackedGames = unpackedGamesState.value,
                         inspectedBin = inspectedBinState.value,
+                        matchedNids = matchedNidsState.value,
                         elfLoaderResult = elfLoaderResultState.value,
                         onSelectPkg = { pkg -> selectedPkgState.value = pkg },
                         onSelectBin = { bin ->
                             inspectedBinState.value = bin
                             elfLoaderResultState.value = "Ready for Guest Loader dry-run"
+                            scanSelectedBinaryNids(bin)
                         },
                         onRunGuestLoaderDryRun = { runGuestElfDryRun() },
                         onPickElfClick = { binaryInspectorLauncher.launch(arrayOf("*/*")) },
@@ -295,6 +307,7 @@ class MainActivity : ComponentActivity() {
                         onSyncConfigClick = { syncFexConfig() },
                         onUpdateFexConfig = { t, tso, mb -> updateFexConfigOptions(t, tso, mb) },
                         onProbeFexClick = { flag, extra, internal -> runFexDiagnosticProbe(flag, extra, internal) },
+                        onExportPreflightClick = { exportPreflightReport() },
                         onSnapshotClick = { writeDiagnosticSnapshot() },
                         onClearLogsClick = { clearProbeLogs() },
                         onRefreshGamepads = { refreshGamepads() },
@@ -370,6 +383,115 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun scanSelectedBinaryNids(bin: Ps4BinaryInfo) {
+        val path = bin.filePath
+        if (path == null) {
+            matchedNidsState.value = emptyList()
+            return
+        }
+        Thread {
+            val matches = Ps4NidResolver.scanFileForKnownNids(File(path))
+            runOnUiThread {
+                if (inspectedBinState.value?.filePath == path) {
+                    matchedNidsState.value = matches
+                }
+            }
+        }.start()
+    }
+
+    private fun runSpirvComputePipelineTest() {
+        spirvComputeResultState.value = "Dispatching SPIR-V 1.0 compute shader..."
+        Thread {
+            val res = NativeRuntimeBridge.runVulkanComputeTest()
+            runOnUiThread {
+                spirvComputeResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun runFastmemTrapTest() {
+        fastmemResultState.value = "Testing PROT_NONE -> SIGSEGV -> mprotect..."
+        Thread {
+            val res = NativeRuntimeBridge.testFastmemTrap()
+            runOnUiThread {
+                fastmemResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun exportPreflightReport() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            try {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val stateNow = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
+                val vfsNow = Ps4VfsManager.ensureAndInspect(rootDir)
+                val sysNow = NativeRuntimeBridge.inspectSystem()
+                val jitNow = NativeRuntimeBridge.inspectJitAndCpu()
+                val vaNow = NativeRuntimeBridge.testGuestAddressSpace()
+                val vkNow = NativeRuntimeBridge.inspectVulkan()
+                val ps4VkNow = NativeRuntimeBridge.inspectVulkanPs4Compat()
+                val audioNow = NativeRuntimeBridge.testAudioOut(playTone = false)
+                val spirvNow = if (spirvComputeResultState.value.startsWith("SPIRV-Compute:OK")) {
+                    spirvComputeResultState.value
+                } else {
+                    NativeRuntimeBridge.runVulkanComputeTest()
+                }
+                val trapNow = if (fastmemResultState.value.startsWith("FastmemTrap:OK")) {
+                    fastmemResultState.value
+                } else {
+                    NativeRuntimeBridge.testFastmemTrap()
+                }
+                val pads = DualShockInputMapper.inspectConnectedGamepads()
+
+                val report = Ps4LaunchPreflight.buildReport(
+                    runtimeState = stateNow,
+                    vfsState = vfsNow,
+                    nativeInfo = sysNow,
+                    jitCpuInfo = jitNow,
+                    guestVaInfo = vaNow,
+                    fastmemResult = trapNow,
+                    vulkanInfo = vkNow,
+                    vulkanPs4Compat = ps4VkNow,
+                    spirvComputeResult = spirvNow,
+                    vramBenchResult = vramBenchResultState.value,
+                    audioInfo = audioNow,
+                    gamepadCount = pads.size,
+                    selectedPkg = selectedPkgState.value,
+                    inspectedBin = inspectedBinState.value
+                )
+                val outFile = Ps4LaunchPreflight.writeReportFile(rootDir, report)
+                runOnUiThread {
+                    runtimeState.value = stateNow
+                    vfsState.value = vfsNow
+                    nativeInfoState.value = sysNow
+                    jitCpuInfoState.value = jitNow
+                    guestVaInfoState.value = vaNow
+                    vulkanInfoState.value = vkNow
+                    vulkanPs4CompatState.value = ps4VkNow
+                    audioInfoState.value = audioNow
+                    spirvComputeResultState.value = spirvNow
+                    fastmemResultState.value = trapNow
+                    preflightReportTextState.value = report.reportText
+                    Toast.makeText(
+                        this,
+                        "Preflight ${report.passedCount}/${report.totalCount} saved: ${outFile.name}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Preflight failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun runGuestElfDryRun() {
@@ -590,10 +712,10 @@ class MainActivity : ComponentActivity() {
                     rootDir,
                     currentState,
                     currentNative,
-                    currentJitCpu,
+                    "$currentJitCpu | ${fastmemResultState.value}",
                     currentGuestVa,
                     currentVulkan,
-                    currentPs4Vk,
+                    "$currentPs4Vk | ${spirvComputeResultState.value}",
                     "${vulkanLoopStatsState.value} | ${vramBenchResultState.value}",
                     currentAudio,
                     selectedPkgState.value,
@@ -902,14 +1024,19 @@ private fun Pgps4HomeScreen(
     nativeInfo: String,
     jitCpuInfo: String,
     guestVaInfo: String,
+    fastmemResult: String,
     vulkanInfo: String,
     vulkanPs4Compat: String,
+    spirvComputeResult: String,
     vulkanLoopRunning: Boolean,
     vulkanLoopStats: String,
     vramBenchResult: String,
     audioInfo: String,
+    preflightReportText: String,
     onSurfaceChanged: (Surface?) -> Unit,
     onToggleVulkanLoop: () -> Unit,
+    onRunSpirvCompute: () -> Unit,
+    onRunFastmemTrap: () -> Unit,
     onRunVramBench: () -> Unit,
     onPlayAudioTone: () -> Unit,
     controllerState: DualShockState,
@@ -920,6 +1047,7 @@ private fun Pgps4HomeScreen(
     selectedPkg: PkgInfo?,
     unpackedGames: List<Ps4BinaryInfo>,
     inspectedBin: Ps4BinaryInfo?,
+    matchedNids: List<OrbisNidEntry>,
     elfLoaderResult: String,
     onSelectPkg: (PkgInfo) -> Unit,
     onSelectBin: (Ps4BinaryInfo) -> Unit,
@@ -937,15 +1065,15 @@ private fun Pgps4HomeScreen(
     onSyncConfigClick: () -> Unit,
     onUpdateFexConfig: (Int, Boolean, Boolean) -> Unit,
     onProbeFexClick: (String?, String?, Boolean) -> Unit,
+    onExportPreflightClick: () -> Unit,
     onSnapshotClick: () -> Unit,
     onClearLogsClick: () -> Unit,
     onRefreshGamepads: () -> Unit,
     onRefreshAll: () -> Unit
 ) {
     var showConfigJson by remember { mutableStateOf(false) }
-    var showStderrLog by remember { mutableStateOf(false) }
-    var showPkgEntries by remember { mutableStateOf(false) }
-    var showBinSegments by remember { mutableStateOf(false) }
+    var logMode by remember { mutableStateOf("probe") }
+    var gamesSubView by remember { mutableStateOf("list") }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -1098,12 +1226,21 @@ private fun Pgps4HomeScreen(
                             Button(onClick = onToggleVulkanLoop) {
                                 Text(if (vulkanLoopRunning) "Stop RenderPass" else "Start 60fps Loop")
                             }
-                            Button(onClick = onRunVramBench) { Text("64MB VRAM Bench") }
+                            Button(onClick = onRunSpirvCompute) { Text("SPIR-V Compute") }
+                            Button(onClick = onRunVramBench) { Text("64MB VRAM") }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(onClick = onRunFastmemTrap) { Text("Fastmem Trap") }
                             Button(onClick = onPlayAudioTone) { Text("48kHz Audio") }
                             Button(onClick = onRefreshAll) { Text("Re-Probe") }
                         }
                         Text(text = vulkanLoopStats, style = MaterialTheme.typography.bodySmall)
+                        Text(text = spirvComputeResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = vramBenchResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = fastmemResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = audioInfo, style = MaterialTheme.typography.bodySmall)
 
                         Text(text = "Vulkan GPU", style = MaterialTheme.typography.titleMedium)
@@ -1184,21 +1321,31 @@ private fun Pgps4HomeScreen(
                     ) {
                         Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
                         Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onSnapshotClick) { Text("Snapshot") }
-                            Button(onClick = { showStderrLog = !showStderrLog }) {
-                                Text(if (showStderrLog) "Probe Log" else "FEX_LOG")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Button(onClick = {
+                                logMode = "preflight"
+                                onExportPreflightClick()
+                            }) { Text("Preflight Report") }
+                            Button(onClick = {
+                                logMode = "probe"
+                                onSnapshotClick()
+                            }) { Text("Snapshot") }
+                            Button(onClick = {
+                                logMode = if (logMode == "stderr") "probe" else "stderr"
+                            }) {
+                                Text(if (logMode == "stderr") "Probe Log" else "FEX_LOG")
                             }
                             Button(onClick = onClearLogsClick) { Text("Clear") }
                         }
-                        Text(
-                            text = if (showStderrLog) {
-                                runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
-                            } else {
-                                runtimeState?.fullProbeLog ?: "No log available"
-                            },
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        val logDisplay = when (logMode) {
+                            "preflight" -> preflightReportText
+                            "stderr" -> runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
+                            else -> runtimeState?.fullProbeLog ?: "No log available"
+                        }
+                        Text(text = logDisplay, style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
@@ -1255,7 +1402,7 @@ private fun Pgps4HomeScreen(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount}(need:${inspectedBin.sceNeededModulesCount})",
+                                    text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount} | NIDs:${matchedNids.size}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
@@ -1281,69 +1428,106 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onImportPkgClick) { Text("Import PKG") }
                         Button(onClick = onPickElfClick) { Text("Inspect ELF/SELF") }
                         Button(onClick = onSelectFolderClick) { Text("Folder") }
-                        Button(onClick = onRefreshAll) { Text("Refresh") }
+                        Button(onClick = {
+                            gamesSubView = if (gamesSubView == "nids") "list" else "nids"
+                        }) {
+                            Text(if (gamesSubView == "nids") "Hide NIDs" else "Orbis NIDs")
+                        }
                         if (inspectedBin != null && inspectedBin.filePath != null) {
                             Button(onClick = onRunGuestLoaderDryRun) { Text("Map ELF Dry-Run") }
                         }
                         if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
-                            Button(onClick = { showBinSegments = !showBinSegments }) {
-                                Text(if (showBinSegments) "Hide Segs" else "ELF Segs")
+                            Button(onClick = {
+                                gamesSubView = if (gamesSubView == "segs") "list" else "segs"
+                            }) {
+                                Text(if (gamesSubView == "segs") "Hide Segs" else "ELF Segs")
                             }
                         }
                         if (selectedPkg != null && selectedPkg.filePath != null) {
                             Button(onClick = onExtractPkgMeta) { Text("Extract Meta") }
-                            Button(onClick = { showPkgEntries = !showPkgEntries }) {
-                                Text(if (showPkgEntries) "Hide Table" else "Entries")
+                            Button(onClick = {
+                                gamesSubView = if (gamesSubView == "entries") "list" else "entries"
+                            }) {
+                                Text(if (gamesSubView == "entries") "Hide Table" else "Entries")
                             }
                             Button(onClick = onDeleteSelectedPkg) { Text("Delete") }
                         }
+                        Button(onClick = onRefreshAll) { Text("Refresh") }
                     }
 
-                    if (showBinSegments && inspectedBin != null) {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(inspectedBin.segments) { seg ->
-                                Text(text = "• ${seg.summary()}", style = MaterialTheme.typography.bodySmall)
+                    when (gamesSubView) {
+                        "nids" -> {
+                            val listToShow = if (matchedNids.isNotEmpty()) matchedNids else Ps4NidResolver.knownNidTable
+                            val headerMsg = if (matchedNids.isNotEmpty()) {
+                                "Matched PS4 NIDs in binary (${matchedNids.size}):"
+                            } else {
+                                "Core Orbis HLE NID Table (${listToShow.size} APIs):"
                             }
-                        }
-                    } else if (showPkgEntries && selectedPkg != null) {
-                        if (selectedPkg.parsedEntries.isEmpty()) {
-                            Text(text = "Koi parsed CNT entries nahi mili.", style = MaterialTheme.typography.bodySmall)
-                        } else {
+                            Text(text = headerMsg, style = MaterialTheme.typography.bodySmall)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(selectedPkg.parsedEntries) { entry ->
+                                items(listToShow) { nid ->
                                     Text(
-                                        text = "${entry.idHex()} ${entry.knownName} — off:0x${java.lang.Long.toHexString(entry.offset)} (${entry.size}B)",
+                                        text = "${nid.nid} -> ${nid.symbol} [${nid.subsystem}]",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
                             }
                         }
-                    } else if (pkgItems.isEmpty() && unpackedGames.isEmpty()) {
-                        Text(text = "Koi PKG ya /sdcard/PGPS4/games/<title>/eboot.bin nahi mila.")
-                    } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(unpackedGames) { bin ->
-                                val titlePart = bin.sfoTitle ?: bin.sfoTitleId ?: bin.name
-                                Text(
-                                    text = "• [eboot] $titlePart (${bin.formattedSize()}) [${bin.format}, ${bin.elfMachine}/${bin.elfType}, ${bin.segments.size} segs]",
-                                    modifier = Modifier.clickable { onSelectBin(bin) }
-                                )
-                            }
-                            items(pkgItems) { pkg ->
-                                val titlePart = pkg.sfoTitle ?: pkg.detectedTitleId
-                                val idPart = titlePart?.let { " | $it" } ?: ""
-                                val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
-                                val boundsTag = if (pkg.tableOffsetInBounds) "OK" else "OOB"
-                                val headerLabel = when {
-                                    pkg.sizeBytes <= 0L -> "Empty$idPart"
-                                    pkg.isTruncatedHeader -> "Truncated(<4B)$idPart"
-                                    pkg.isCntPkg -> "CNT e:${pkg.entryCount} off:0x${java.lang.Long.toHexString(pkg.tableOffset)}($boundsTag)$idPart"
-                                    else -> "Non-CNT ${pkg.magicHex}$idPart"
+
+                        "segs" -> {
+                            val segs = inspectedBin?.segments ?: emptyList()
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(segs) { seg ->
+                                    Text(text = "• ${seg.summary()}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text(
-                                    text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",
-                                    modifier = Modifier.clickable { onSelectPkg(pkg) }
-                                )
+                            }
+                        }
+
+                        "entries" -> {
+                            val entries = selectedPkg?.parsedEntries ?: emptyList()
+                            if (entries.isEmpty()) {
+                                Text(text = "Koi parsed CNT entries nahi mili.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    items(entries) { entry ->
+                                        Text(
+                                            text = "${entry.idHex()} ${entry.knownName} — off:0x${java.lang.Long.toHexString(entry.offset)} (${entry.size}B)",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            if (pkgItems.isEmpty() && unpackedGames.isEmpty()) {
+                                Text(text = "Koi PKG ya /sdcard/PGPS4/games/<title>/eboot.bin nahi mila.")
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(unpackedGames) { bin ->
+                                        val titlePart = bin.sfoTitle ?: bin.sfoTitleId ?: bin.name
+                                        Text(
+                                            text = "• [eboot] $titlePart (${bin.formattedSize()}) [${bin.format}, ${bin.elfMachine}/${bin.elfType}, ${bin.segments.size} segs]",
+                                            modifier = Modifier.clickable { onSelectBin(bin) }
+                                        )
+                                    }
+                                    items(pkgItems) { pkg ->
+                                        val titlePart = pkg.sfoTitle ?: pkg.detectedTitleId
+                                        val idPart = titlePart?.let { " | $it" } ?: ""
+                                        val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
+                                        val boundsTag = if (pkg.tableOffsetInBounds) "OK" else "OOB"
+                                        val headerLabel = when {
+                                            pkg.sizeBytes <= 0L -> "Empty$idPart"
+                                            pkg.isTruncatedHeader -> "Truncated(<4B)$idPart"
+                                            pkg.isCntPkg -> "CNT e:${pkg.entryCount} off:0x${java.lang.Long.toHexString(pkg.tableOffset)}($boundsTag)$idPart"
+                                            else -> "Non-CNT ${pkg.magicHex}$idPart"
+                                        }
+                                        Text(
+                                            text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",
+                                            modifier = Modifier.clickable { onSelectPkg(pkg) }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

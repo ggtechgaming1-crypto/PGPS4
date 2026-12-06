@@ -41,6 +41,15 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun testFastmemTrap(): String {
+        if (!loaded) return "FastmemTrap:NativeNotLoaded"
+        return try {
+            nativeTestFastmemTrap()
+        } catch (t: Throwable) {
+            "FastmemTrap:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try {
@@ -74,6 +83,15 @@ object NativeRuntimeBridge {
             nativeInspectVulkanPs4Compat()
         } catch (t: Throwable) {
             "PS4-Vulkan:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun runVulkanComputeTest(): String {
+        if (!loaded) return "SPIRV-Compute:NativeNotLoaded"
+        return try {
+            nativeRunVulkanComputeTest()
+        } catch (t: Throwable) {
+            "SPIRV-Compute:Err(${t.javaClass.simpleName})"
         }
     }
 
@@ -151,10 +169,12 @@ object NativeRuntimeBridge {
     private external fun nativeInspectSystem(): String
     private external fun nativeInspectJitAndCpu(): String
     private external fun nativeTestGuestAddressSpace(): String
+    private external fun nativeTestFastmemTrap(): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String
     private external fun nativeInspectVulkanPs4Compat(): String
+    private external fun nativeRunVulkanComputeTest(): String
     private external fun nativeRunVulkanMemoryBench(): String
     private external fun nativeMapGuestElfDryRun(path: String): String
     private external fun nativeUpdatePadState(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int)
