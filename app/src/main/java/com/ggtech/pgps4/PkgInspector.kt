@@ -18,6 +18,7 @@ data class PkgInfo(
     val headerFlags: Int,
     val entryCount: Int,
     val tableOffset: Long,
+    val tableOffsetInBounds: Boolean,
     val detectedTitleId: String?
 ) {
     fun formattedSize(): String {
@@ -87,6 +88,11 @@ object PkgInspector {
         )
     }
 
+    private fun isOffsetInBounds(offset: Long, fileSize: Long): Boolean {
+        if (fileSize <= 0L || offset <= 0L) return false
+        return offset < fileSize
+    }
+
     fun inspectFile(file: File): PkgInfo {
         val size = if (file.exists() && file.isFile) file.length().coerceAtLeast(0L) else 0L
         val sample = ByteArray(4096)
@@ -110,6 +116,7 @@ object PkgInspector {
             headerFlags = parsed.flags,
             entryCount = parsed.entryCount,
             tableOffset = parsed.tableOffset,
+            tableOffsetInBounds = isOffsetInBounds(parsed.tableOffset, size),
             detectedTitleId = titleId
         )
     }
@@ -143,6 +150,7 @@ object PkgInspector {
             headerFlags = parsed.flags,
             entryCount = parsed.entryCount,
             tableOffset = parsed.tableOffset,
+            tableOffsetInBounds = isOffsetInBounds(parsed.tableOffset, size),
             detectedTitleId = titleId
         )
     }

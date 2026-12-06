@@ -657,9 +657,10 @@ private fun Pgps4HomeScreen(
                     Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
                     if (selectedPkg != null) {
                         val titlePart = selectedPkg.detectedTitleId ?: "No CUSA ID in header"
+                        val boundsTag = if (selectedPkg.tableOffsetInBounds) "off:OK" else "off:OOB"
                         val stateTag = when {
                             selectedPkg.sizeBytes <= 0L -> "Empty(0B)"
-                            selectedPkg.isCntPkg -> "Valid CNT"
+                            selectedPkg.isCntPkg -> "Valid CNT ($boundsTag)"
                             else -> "Non-CNT"
                         }
                         Text(
@@ -693,9 +694,10 @@ private fun Pgps4HomeScreen(
                             items(pkgItems) { pkg ->
                                 val idPart = pkg.detectedTitleId?.let { " | $it" } ?: ""
                                 val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
+                                val boundsTag = if (pkg.tableOffsetInBounds) "in-bounds" else "out-of-range"
                                 val headerLabel = when {
                                     pkg.sizeBytes <= 0L -> "Empty File$idPart"
-                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, flg:0x${Integer.toHexString(pkg.headerFlags)}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)}$idPart)"
+                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, flg:0x${Integer.toHexString(pkg.headerFlags)}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)} [$boundsTag]$idPart)"
                                     else -> "Non-CNT (${pkg.magicHex}$idPart)"
                                 }
                                 Text(

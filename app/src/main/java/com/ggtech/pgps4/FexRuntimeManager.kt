@@ -231,7 +231,7 @@ object FexRuntimeManager {
         val probeLog = File(logsDir, "probe.log")
         val stamp = nowStamp()
         val pkgSummary = if (selectedPkg != null) {
-            "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, title=${selectedPkg.detectedTitleId ?: "none"})"
+            "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, inBounds=${selectedPkg.tableOffsetInBounds}, title=${selectedPkg.detectedTitleId ?: "none"})"
         } else {
             "none"
         }
@@ -352,6 +352,8 @@ object FexRuntimeManager {
     fun runFexProbe(pgps4Root: File, argFlag: String? = "--version", extraArg: String? = null): String {
         val fexRoot = File(pgps4Root, "runtime/fex")
         val rootfsDir = File(fexRoot, "rootfs")
+        val configFile = File(fexRoot, "config/fex_default.json")
+        val stderrFile = File(fexRoot, "logs/fex_stderr.log")
         val logsDir = File(fexRoot, "logs")
         if (!logsDir.exists()) logsDir.mkdirs()
         val probeLog = File(logsDir, "probe.log")
@@ -370,14 +372,15 @@ object FexRuntimeManager {
             if (argFlag != null) add(argFlag)
             if (extraArg != null) add(extraArg)
         }
+        val envMeta = "ROOTFS=${rootfsDir.absolutePath} CFG=${configFile.absolutePath} LOG=${stderrFile.absolutePath}"
 
         return try {
             val pb = ProcessBuilder(cmd)
                 .directory(fexRoot)
                 .redirectErrorStream(true)
             pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
-            pb.environment()["FEX_APP_CONFIG"] = File(fexRoot, "config/fex_default.json").absolutePath
-            pb.environment()["FEX_LOG"] = File(logsDir, "fex_stderr.log").absolutePath
+            pb.environment()["FEX_APP_CONFIG"] = configFile.absolutePath
+            pb.environment()["FEX_LOG"] = stderrFile.absolutePath
 
             val process = pb.start()
             val finished = process.waitFor(5, TimeUnit.SECONDS)
@@ -385,7 +388,7 @@ object FexRuntimeManager {
             if (!finished) {
                 process.destroyForcibly()
                 val msg = "[$stamp] Probe timeout (>5s) [$execInfo]"
-                probeLog.appendText("$msg\n$output\n")
+                probeLog.appendText("$msg\nEnv: $envMeta\n$output\n")
                 msg
             } else {
                 val code = process.exitValue()
@@ -393,12 +396,12 @@ object FexRuntimeManager {
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
                 val label = listOfNotNull(argFlag, extraArg).joinToString(" ").ifEmpty { "no-args" }
                 val msg = "[$stamp] $exitDesc ($label): ${firstLine.take(65)}"
-                probeLog.appendText("$msg\nNativeExec: $execInfo\n$output\n")
+                probeLog.appendText("$msg\nEnv: $envMeta\nNativeExec: $execInfo\n$output\n")
                 msg
             }
         } catch (e: Exception) {
             val msg = "[$stamp] Probe error: ${e.javaClass.simpleName}: ${e.message}"
-            probeLog.appendText("$msg\nNativeExec: $execInfo\n")
+            probeLog.appendText("$msg\nEnv: $envMeta\nNativeExec: $execInfo\n")
             msg
         }
     }
