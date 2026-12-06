@@ -41,8 +41,7 @@ object PkgInspector {
 
     private fun parseHeader(
         header: ByteArray,
-        readBytes: Int,
-        titleId: String?
+        readBytes: Int
     ): Triple<String, Pair<Int, Int>, Boolean> {
         if (readBytes < 4) {
             return Triple("0x00000000", Pair(0, 0), false)
@@ -59,7 +58,6 @@ object PkgInspector {
         } else {
             0
         }
-        val _ = titleId
         return Triple(String.format(Locale.US, "0x%08X", magic), Pair(version, entries), isCnt)
     }
 
@@ -74,7 +72,7 @@ object PkgInspector {
         } catch (_: Exception) {
         }
         val titleId = extractTitleId(sample, read)
-        val (magicHex, meta, isCnt) = parseHeader(sample, read, titleId)
+        val (magicHex, meta, isCnt) = parseHeader(sample, read)
         return PkgInfo(
             name = file.name,
             sizeBytes = size,
@@ -105,7 +103,7 @@ object PkgInspector {
         } catch (_: Exception) {
         }
         val titleId = extractTitleId(sample, read)
-        val (magicHex, meta, isCnt) = parseHeader(sample, read, titleId)
+        val (magicHex, meta, isCnt) = parseHeader(sample, read)
         return PkgInfo(
             name = fallbackName,
             sizeBytes = size,
