@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
                         onSyncConfigClick = { syncFexConfig() },
                         onProbeFexClick = { flag, extra -> runFexDiagnosticProbe(flag, extra) },
+                        onSnapshotClick = { writeDiagnosticSnapshot() },
                         onClearLogsClick = { clearProbeLogs() },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
@@ -175,6 +176,36 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun writeDiagnosticSnapshot() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            try {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val currentState = FexRuntimeManager.ensureAndInspect(rootDir)
+                val currentNative = NativeRuntimeBridge.inspectSystem()
+                val msg = FexRuntimeManager.appendDiagnosticSnapshot(
+                    rootDir,
+                    currentState,
+                    currentNative,
+                    selectedPkgState.value
+                )
+                val refreshed = FexRuntimeManager.ensureAndInspect(rootDir)
+                runOnUiThread {
+                    nativeInfoState.value = currentNative
+                    runtimeState.value = refreshed
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Snapshot failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun clearProbeLogs() {
@@ -430,6 +461,7 @@ private fun Pgps4HomeScreen(
     onPickRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
     onProbeFexClick: (String?, String?) -> Unit,
+    onSnapshotClick: () -> Unit,
     onClearLogsClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
@@ -548,8 +580,11 @@ private fun Pgps4HomeScreen(
                 "logs" -> {
                     Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onSnapshotClick) {
+                            Text("Snapshot")
+                        }
                         Button(onClick = onRefreshPkgs) {
-                            Text("Reload Logs")
+                            Text("Reload")
                         }
                         Button(onClick = onClearLogsClick) {
                             Text("Clear Logs")

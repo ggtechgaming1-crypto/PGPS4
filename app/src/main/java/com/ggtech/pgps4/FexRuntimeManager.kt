@@ -201,6 +201,30 @@ object FexRuntimeManager {
         probeLog.writeText("")
     }
 
+    fun appendDiagnosticSnapshot(pgps4Root: File, state: FexRuntimeState, nativeInfo: String, selectedPkg: PkgInfo?): String {
+        val logsDir = File(pgps4Root, "runtime/fex/logs")
+        if (!logsDir.exists()) logsDir.mkdirs()
+        val probeLog = File(logsDir, "probe.log")
+        val stamp = nowStamp()
+        val pkgSummary = if (selectedPkg != null) {
+            "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, title=${selectedPkg.detectedTitleId ?: "none"})"
+        } else {
+            "none"
+        }
+        val block = buildString {
+            appendLine("[$stamp] === PGPS4 DIAGNOSTIC SNAPSHOT ===")
+            appendLine("Status: ${state.statusLine()}")
+            appendLine("Readiness: ${state.readinessDetail()}")
+            appendLine("ELF/Interp: ${state.fexElfArch}/${state.fexElfClass} | ${state.fexInterpreterHint}")
+            appendLine("NativeExec: ${state.nativeExecCheck}")
+            appendLine("System: $nativeInfo")
+            appendLine("RootFS: entries=${state.rootfsEntryCount}, size=${state.formattedRootfsSize()}, subdirs=${state.rootfsSubdirsPresent.joinToString(",")}")
+            appendLine("SelectedPKG: $pkgSummary")
+        }
+        probeLog.appendText("$block\n")
+        return "[$stamp] Snapshot written to probe.log"
+    }
+
     fun ensureAndInspect(pgps4Root: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
         val fexRoot = File(pgps4Root, "runtime/fex")
@@ -244,7 +268,7 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(2400)
+            probeLog.readText().trim().takeLast(2800)
         } else {
             "Probe not run yet."
         }
@@ -322,6 +346,7 @@ object FexRuntimeManager {
                 .redirectErrorStream(true)
             pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
             pb.environment()["FEX_APP_CONFIG"] = File(fexRoot, "config/fex_default.json").absolutePath
+            pb.environment()["FEX_LOG"] = File(logsDir, "fex_stderr.log").absolutePath
 
             val process = pb.start()
             val finished = process.waitFor(5, TimeUnit.SECONDS)
