@@ -25,3 +25,14 @@ target_link_libraries(
     dl
     z
 )
+
+# Hybrid CPU Architecture: FEXCore ARM64 JIT hook + -O3 hot-loop optimization
+option(PGPS4_ENABLE_FEX_JIT "Enable FEXCore ARM64 JIT backend" OFF)
+set_source_files_properties(pgps4_x86_cpu.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+if(PGPS4_ENABLE_FEX_JIT)
+    target_compile_definitions(pgps4_native PRIVATE PGPS4_ENABLE_FEX_JIT=1)
+    if(DEFINED PGPS4_FEX_LIB_DIR)
+        target_link_directories(pgps4_native PRIVATE ${PGPS4_FEX_LIB_DIR})
+        target_link_libraries(pgps4_native FEXCore)
+    endif()
+endif()
