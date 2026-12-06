@@ -1,0 +1,47 @@
+name: Build FEXCore Android ARM64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-fexcore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PGPS4
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake clang lld nasm python3
+
+      - name: Clone FEX-Emu (Shallow)
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/FEX-Emu/FEX.git fex_src
+
+      - name: Configure FEXCore for Android ARM64 (NDK)
+        run: |
+          NDK_PATH="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/27.0.12077973}"
+          cmake -S fex_src -B fex_build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTS=OFF \
+            -DENABLE_LTO=OFF \
+            -DENABLE_JEMALLOC=OFF \
+            -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF \
+            -DBUILD_FEXCONFIG=OFF \
+            -DBUILD_THUNKS=OFF
+
+      - name: Build FEXCore Static Library
+        run: |
+          cmake --build fex_build --target FEXCore -j$(nproc)
+
+      - name: Upload FEXCore ARM64 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fexcore-android-arm64
+          path: |
+            fex_build/FEXCore/Source/libFEXCore.a
+            fex_src/FEXCore/include/**
