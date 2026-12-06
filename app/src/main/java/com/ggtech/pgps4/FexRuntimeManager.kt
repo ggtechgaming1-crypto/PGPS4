@@ -21,6 +21,7 @@ data class FexRuntimeState(
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
     val lastProbeSummary: String,
+    val fullProbeLog: String,
     val fexDirPath: String
 ) {
     fun statusLine(): String {
@@ -105,8 +106,13 @@ object FexRuntimeManager {
         }
 
         val probeLog = File(logsDir, "probe.log")
+        val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
+            probeLog.readText().trim().takeLast(1200)
+        } else {
+            "Probe not run yet."
+        }
         val probeSummary = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readLines().lastOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
+            probeLog.readLines().firstOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
         } else {
             "Probe not run yet"
         }
@@ -125,6 +131,7 @@ object FexRuntimeManager {
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,
             lastProbeSummary = probeSummary,
+            fullProbeLog = fullLogText,
             fexDirPath = fexRoot.absolutePath
         )
     }

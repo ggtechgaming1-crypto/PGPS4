@@ -26,7 +26,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -361,6 +364,8 @@ private fun Pgps4HomeScreen(
     onProbeFexClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
+    var showFullLog by remember { mutableStateOf(false) }
+
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
@@ -398,6 +403,19 @@ private fun Pgps4HomeScreen(
                 }
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { showFullLog = !showFullLog }) {
+                    Text(if (showFullLog) "Hide Log" else "View Probe Log")
+                }
+            }
+
+            if (showFullLog) {
+                Text(
+                    text = runtimeState?.fullProbeLog ?: "No log available",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
             Text(text = "PKG Files (${pkgItems.size}):", style = MaterialTheme.typography.titleMedium)
 
             if (pkgItems.isEmpty()) {
@@ -405,7 +423,11 @@ private fun Pgps4HomeScreen(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(pkgItems) { pkg ->
-                        val headerLabel = if (pkg.isCntPkg) "Valid PKG" else "Non-CNT (${pkg.magicHex})"
+                        val headerLabel = if (pkg.isCntPkg) {
+                            "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount})"
+                        } else {
+                            "Non-CNT (${pkg.magicHex})"
+                        }
                         Text(text = "• ${pkg.name} — ${pkg.formattedSize()} [$headerLabel]")
                     }
                 }
