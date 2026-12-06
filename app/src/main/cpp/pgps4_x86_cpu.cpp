@@ -700,8 +700,64 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 case 3: { uint64_t r = 0ULL - val; writeRm(isMem, ea, sz, r); updateFlagsSub(0, val, r, sz); break; } // NEG
                 case 4: { // MUL
                     __uint128_t prod = static_cast<__uint128_t>(readReg(0, sz, hasRex)) * static_cast<__uint128_t>(val);
-                    writeReg(0, sz, hasRex, static_cast<uint64_t>(prod));
-                    if (sz > 1) writeReg(2, sz, hasRex, static_cast<uint64_t>(prod >> (sz * 8)));
+                    if (sz == 1) writeReg(0, 2, hasRex, static_cast<uint64_t>(prod));
+                    else {
+                        writeReg(0, sz, hasRex, static_cast<uint64_t>(prod));
+                        writeReg(2, sz, hasRex, static_cast<uint64_t>(prod >> (sz * 8)));
+                    }
+                    break;
+                }
+                case 5: { // IMUL (1-operand)
+                    auto sext = [&](uint64_t v) -> __int128 {
+                        if (sz == 1) return static_cast<int8_t>(v);
+                        if (sz == 2) return static_cast<int16_t>(v);
+                        if (sz == 4) return static_cast<int32_t>(v);
+                        return static_cast<int64_t>(v);
+                    };
+                    __int128 prod = sext(readReg(0, sz, hasRex)) * sext(val);
+                    if (sz == 1) writeReg(0, 2, hasRex, static_cast<uint64_t>(prod));
+                    else {
+                        writeReg(0, sz, hasRex, static_cast<uint64_t>(prod));
+                        writeReg(2, sz, hasRex, static_cast<uint64_t>(static_cast<__uint128_t>(prod) >> (sz * 8)));
+                    }
+                    break;
+                }
+                case 6: { // DIV
+                    if (val == 0) {
+                        writeReg(0, sz, hasRex, 0);
+                        if (sz > 1) writeReg(2, sz, hasRex, 0);
+                    } else if (sz == 1) {
+                        uint16_t num = static_cast<uint16_t>(regs[0] & 0xFFFFULL);
+                        uint8_t q = static_cast<uint8_t>(num / val);
+                        uint8_t r = static_cast<uint8_t>(num % val);
+                        regs[0] = (regs[0] & ~0xFFFFULL) | static_cast<uint64_t>(q) | (static_cast<uint64_t>(r) << 8);
+                    } else {
+                        __uint128_t num = (static_cast<__uint128_t>(readReg(2, sz, hasRex)) << (sz * 8)) | readReg(0, sz, hasRex);
+                        uint64_t q = static_cast<uint64_t>(num / val);
+                        uint64_t r = static_cast<uint64_t>(num % val);
+                        writeReg(0, sz, hasRex, q);
+                        writeReg(2, sz, hasRex, r);
+                    }
+                    break;
+                }
+                case 7: { // IDIV
+                    int64_t sdiv = (sz == 1) ? static_cast<int8_t>(val) : (sz == 2) ? static_cast<int16_t>(val) : (sz == 4) ? static_cast<int32_t>(val) : static_cast<int64_t>(val);
+                    if (sdiv == 0) {
+                        writeReg(0, sz, hasRex, 0);
+                        if (sz > 1) writeReg(2, sz, hasRex, 0);
+                    } else if (sz == 1) {
+                        int16_t num = static_cast<int16_t>(regs[0] & 0xFFFFULL);
+                        uint8_t q = static_cast<uint8_t>(num / sdiv);
+                        uint8_t r = static_cast<uint8_t>(num % sdiv);
+                        regs[0] = (regs[0] & ~0xFFFFULL) | static_cast<uint64_t>(q) | (static_cast<uint64_t>(r) << 8);
+                    } else {
+                        __int128 hi = (sz == 2) ? static_cast<int16_t>(readReg(2, 2, hasRex)) : (sz == 4) ? static_cast<int32_t>(readReg(2, 4, hasRex)) : static_cast<int64_t>(readReg(2, 8, hasRex));
+                        __int128 num = (hi << (sz * 8)) | static_cast<__uint128_t>(readReg(0, sz, hasRex));
+                        uint64_t q = static_cast<uint64_t>(num / sdiv);
+                        uint64_t r = static_cast<uint64_t>(num % sdiv);
+                        writeReg(0, sz, hasRex, q);
+                        writeReg(2, sz, hasRex, r);
+                    }
                     break;
                 }
                 default: handled = false; break;
