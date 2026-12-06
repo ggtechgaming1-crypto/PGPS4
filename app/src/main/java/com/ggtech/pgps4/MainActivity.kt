@@ -151,7 +151,8 @@ class MainActivity : ComponentActivity() {
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
                         onSyncConfigClick = { syncFexConfig() },
-                        onProbeFexClick = { flag -> runFexDiagnosticProbe(flag) },
+                        onProbeFexClick = { flag, extra -> runFexDiagnosticProbe(flag, extra) },
+                        onClearLogsClick = { clearProbeLogs() },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
                 }
@@ -176,6 +177,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun clearProbeLogs() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            try {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                FexRuntimeManager.clearProbeLog(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                runOnUiThread {
+                    runtimeState.value = updated
+                    Toast.makeText(this, "Cleared probe.log", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Clear failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     private fun syncFexConfig() {
         if (!hasStoragePermission()) {
             requestStoragePermission()
@@ -198,14 +221,14 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun runFexDiagnosticProbe(argFlag: String) {
+    private fun runFexDiagnosticProbe(argFlag: String, extraArg: String? = null) {
         if (!hasStoragePermission()) {
             requestStoragePermission()
             return
         }
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-            val summary = FexRuntimeManager.runFexProbe(rootDir, argFlag)
+            val summary = FexRuntimeManager.runFexProbe(rootDir, argFlag, extraArg)
             val nativeNow = NativeRuntimeBridge.inspectSystem()
             runOnUiThread {
                 nativeInfoState.value = nativeNow
@@ -406,7 +429,8 @@ private fun Pgps4HomeScreen(
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
-    onProbeFexClick: (String) -> Unit,
+    onProbeFexClick: (String, String?) -> Unit,
+    onClearLogsClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
     var activeSection by remember { mutableStateOf("games") }
@@ -451,6 +475,12 @@ private fun Pgps4HomeScreen(
                         text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None detected" else subdirs.joinToString(", ")}",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (selectedPkg != null) {
+                        Text(
+                            text = "Target PKG: ${selectedPkg.name}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onPickFexBinClick) {
                             Text("Load FEXLoader")
@@ -463,19 +493,36 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onSyncConfigClick) {
                             Text("Sync Config")
                         }
-                        Button(onClick = { onProbeFexClick("--version") }) {
+                        Button(onClick = { onProbeFexClick("--version", null) }) {
                             Text("Probe --ver")
                         }
-                        Button(onClick = { onProbeFexClick("--help") }) {
+                        Button(onClick = { onProbeFexClick("--help", null) }) {
                             Text("Probe --help")
+                        }
+                    }
+                    if (selectedPkg != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val cleanTarget = selectedPkg.name.removePrefix("[Folder] ")
+                                    onProbeFexClick("--rootfs", "/sdcard/PGPS4/pkg/$cleanTarget")
+                                }
+                            ) {
+                                Text("Probe Target")
+                            }
                         }
                     }
                 }
 
                 "logs" -> {
                     Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
-                    Button(onClick = onRefreshPkgs) {
-                        Text("Reload Logs")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onRefreshPkgs) {
+                            Text("Reload Logs")
+                        }
+                        Button(onClick = onClearLogsClick) {
+                            Text("Clear Logs")
+                        }
                     }
                     Text(
                         text = runtimeState?.fullProbeLog ?: "No log available",

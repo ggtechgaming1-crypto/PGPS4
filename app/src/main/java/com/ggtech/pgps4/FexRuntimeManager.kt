@@ -129,6 +129,13 @@ object FexRuntimeManager {
         return cpuThreads
     }
 
+    fun clearProbeLog(pgps4Root: File) {
+        val logsDir = File(pgps4Root, "runtime/fex/logs")
+        if (!logsDir.exists()) logsDir.mkdirs()
+        val probeLog = File(logsDir, "probe.log")
+        probeLog.writeText("")
+    }
+
     fun ensureAndInspect(pgps4Root: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
         val fexRoot = File(pgps4Root, "runtime/fex")
@@ -163,7 +170,7 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(1800)
+            probeLog.readText().trim().takeLast(2000)
         } else {
             "Probe not run yet."
         }
@@ -205,7 +212,7 @@ object FexRuntimeManager {
         )
     }
 
-    fun runFexProbe(pgps4Root: File, argFlag: String = "--version"): String {
+    fun runFexProbe(pgps4Root: File, argFlag: String = "--version", extraArg: String? = null): String {
         val fexRoot = File(pgps4Root, "runtime/fex")
         val rootfsDir = File(fexRoot, "rootfs")
         val logsDir = File(fexRoot, "logs")
@@ -221,8 +228,14 @@ object FexRuntimeManager {
         }
 
         val execInfo = NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
+        val cmd = if (extraArg != null) {
+            listOf(fexBinary.absolutePath, argFlag, extraArg)
+        } else {
+            listOf(fexBinary.absolutePath, argFlag)
+        }
+
         return try {
-            val pb = ProcessBuilder(fexBinary.absolutePath, argFlag)
+            val pb = ProcessBuilder(cmd)
                 .directory(fexRoot)
                 .redirectErrorStream(true)
             pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
@@ -239,7 +252,8 @@ object FexRuntimeManager {
             } else {
                 val code = process.exitValue()
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
-                val msg = "[$stamp] Exit $code ($argFlag): ${firstLine.take(75)}"
+                val label = if (extraArg != null) "$argFlag $extraArg" else argFlag
+                val msg = "[$stamp] Exit $code ($label): ${firstLine.take(70)}"
                 probeLog.appendText("$msg\nNativeExec: $execInfo\n$output\n")
                 msg
             }
