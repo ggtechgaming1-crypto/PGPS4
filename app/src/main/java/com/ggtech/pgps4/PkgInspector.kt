@@ -15,6 +15,7 @@ data class PkgInfo(
     val magicHex: String,
     val isCntPkg: Boolean,
     val headerVersion: Int,
+    val headerFlags: Int,
     val entryCount: Int,
     val tableOffset: Long,
     val detectedTitleId: String?
@@ -35,23 +36,34 @@ object PkgInspector {
     private const val PKG_MAGIC_CNT = 0x7F434E54
     private val CUSA_REGEX = Regex("CUSA\\d{5}")
 
+    private data class ParsedHeader(
+        val magicHex: String,
+        val version: Int,
+        val flags: Int,
+        val entryCount: Int,
+        val tableOffset: Long,
+        val isCnt: Boolean
+    )
+
     private fun extractTitleId(sample: ByteArray, readBytes: Int): String? {
         if (readBytes <= 0) return null
         val text = String(sample, 0, readBytes, StandardCharsets.ISO_8859_1)
         return CUSA_REGEX.find(text)?.value
     }
 
-    private fun parseHeader(
-        header: ByteArray,
-        readBytes: Int
-    ): Triple<String, Triple<Int, Int, Long>, Boolean> {
+    private fun parseHeader(header: ByteArray, readBytes: Int): ParsedHeader {
         if (readBytes < 4) {
-            return Triple("0x00000000", Triple(0, 0, 0L), false)
+            return ParsedHeader("0x00000000", 0, 0, 0, 0L, false)
         }
         val magic = ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int
         val isCnt = (magic == PKG_MAGIC_CNT)
         val version = if (readBytes >= 8) {
             ByteBuffer.wrap(header, 4, 4).order(ByteOrder.BIG_ENDIAN).int
+        } else {
+            0
+        }
+        val flags = if (readBytes >= 12) {
+            ByteBuffer.wrap(header, 8, 4).order(ByteOrder.BIG_ENDIAN).int
         } else {
             0
         }
@@ -65,10 +77,13 @@ object PkgInspector {
         } else {
             0L
         }
-        return Triple(
-            String.format(Locale.US, "0x%08X", magic),
-            Triple(version, entries, tableOff),
-            isCnt
+        return ParsedHeader(
+            magicHex = String.format(Locale.US, "0x%08X", magic),
+            version = version,
+            flags = flags,
+            entryCount = entries,
+            tableOffset = tableOff,
+            isCnt = isCnt
         )
     }
 
@@ -85,15 +100,16 @@ object PkgInspector {
             }
         }
         val titleId = extractTitleId(sample, read)
-        val (magicHex, meta, isCnt) = parseHeader(sample, read)
+        val parsed = parseHeader(sample, read)
         return PkgInfo(
             name = file.name,
             sizeBytes = size,
-            magicHex = magicHex,
-            isCntPkg = isCnt,
-            headerVersion = meta.first,
-            entryCount = meta.second,
-            tableOffset = meta.third,
+            magicHex = parsed.magicHex,
+            isCntPkg = parsed.isCnt,
+            headerVersion = parsed.version,
+            headerFlags = parsed.flags,
+            entryCount = parsed.entryCount,
+            tableOffset = parsed.tableOffset,
             detectedTitleId = titleId
         )
     }
@@ -117,15 +133,16 @@ object PkgInspector {
         } catch (_: Exception) {
         }
         val titleId = extractTitleId(sample, read)
-        val (magicHex, meta, isCnt) = parseHeader(sample, read)
+        val parsed = parseHeader(sample, read)
         return PkgInfo(
             name = fallbackName,
             sizeBytes = size,
-            magicHex = magicHex,
-            isCntPkg = isCnt,
-            headerVersion = meta.first,
-            entryCount = meta.second,
-            tableOffset = meta.third,
+            magicHex = parsed.magicHex,
+            isCntPkg = parsed.isCnt,
+            headerVersion = parsed.version,
+            headerFlags = parsed.flags,
+            entryCount = parsed.entryCount,
+            tableOffset = parsed.tableOffset,
             detectedTitleId = titleId
         )
     }

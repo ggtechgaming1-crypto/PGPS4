@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
+                        onClearRootfsClick = { clearRootfsFolder() },
                         onSyncConfigClick = { syncFexConfig() },
                         onProbeFexClick = { flag, extra -> runFexDiagnosticProbe(flag, extra) },
                         onSnapshotClick = { writeDiagnosticSnapshot() },
@@ -177,6 +178,28 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun clearRootfsFolder() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            try {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val removed = FexRuntimeManager.clearRootfsContents(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                runOnUiThread {
+                    runtimeState.value = updated
+                    Toast.makeText(this, "Cleared $removed RootFS entries", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "RootFS clear failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun deleteSelectedPkgFile() {
@@ -484,6 +507,7 @@ private fun Pgps4HomeScreen(
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
+    onClearRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
     onProbeFexClick: (String?, String?) -> Unit,
     onSnapshotClick: () -> Unit,
@@ -555,6 +579,9 @@ private fun Pgps4HomeScreen(
                         }
                         Button(onClick = onPickRootfsClick) {
                             Text("Load RootFS")
+                        }
+                        Button(onClick = onClearRootfsClick) {
+                            Text("Clear RootFS")
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -668,7 +695,7 @@ private fun Pgps4HomeScreen(
                                 val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
                                 val headerLabel = when {
                                     pkg.sizeBytes <= 0L -> "Empty File$idPart"
-                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)}$idPart)"
+                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, flg:0x${Integer.toHexString(pkg.headerFlags)}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)}$idPart)"
                                     else -> "Non-CNT (${pkg.magicHex}$idPart)"
                                 }
                                 Text(

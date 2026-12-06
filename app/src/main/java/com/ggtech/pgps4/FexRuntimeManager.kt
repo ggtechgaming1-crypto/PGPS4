@@ -202,6 +202,22 @@ object FexRuntimeManager {
         File(logsDir, "fex_stderr.log").writeText("")
     }
 
+    fun clearRootfsContents(pgps4Root: File): Int {
+        val rootfsDir = File(pgps4Root, "runtime/fex/rootfs")
+        if (!rootfsDir.exists()) {
+            rootfsDir.mkdirs()
+            return 0
+        }
+        val children = rootfsDir.listFiles() ?: return 0
+        var removed = 0
+        for (child in children) {
+            if (child.deleteRecursively()) {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     fun deleteDefaultPkgFile(pgps4Root: File, fileName: String): Boolean {
         val cleanName = fileName.removePrefix("[Folder] ")
         val target = File(pgps4Root, "pkg/$cleanName")
