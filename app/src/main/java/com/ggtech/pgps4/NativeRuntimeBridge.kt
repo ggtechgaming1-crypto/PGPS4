@@ -23,5 +23,17 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun checkExecutable(path: String): String {
+        if (!loaded) {
+            return "Native:NotLoaded"
+        }
+        return try {
+            nativeCheckExecutable(path)
+        } catch (t: Throwable) {
+            "Native:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     private external fun nativeInspectSystem(): String
+    private external fun nativeCheckExecutable(path: String): String
 }

@@ -6,6 +6,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 data class PkgInfo(
@@ -14,7 +15,8 @@ data class PkgInfo(
     val magicHex: String,
     val isCntPkg: Boolean,
     val headerVersion: Int,
-    val entryCount: Int
+    val entryCount: Int,
+    val detectedTitleId: String?
 ) {
     fun formattedSize(): String {
         val mb = sizeBytes / (1024.0 * 1024.0)
@@ -29,8 +31,19 @@ data class PkgInfo(
 object PkgInspector {
     // PlayStation PKG container magic is 0x7F434E54 ("\x7FCNT")
     private const val PKG_MAGIC_CNT = 0x7F434E54
+    private val CUSA_REGEX = Regex("CUSA\\d{5}")
 
-    private fun parseHeader(header: ByteArray, readBytes: Int): Triple<String, Pair<Int, Int>, Boolean> {
+    private fun extractTitleId(sample: ByteArray, readBytes: Int): String? {
+        if (readBytes <= 0) return null
+        val text = String(sample, 0, readBytes, StandardCharsets.ISO_8859_1)
+        return CUSA_REGEX.find(text)?.value
+    }
+
+    private fun parseHeader(
+        header: ByteArray,
+        readBytes: Int,
+        titleId: String?
+    ): Triple<String, Pair<Int, Int>, Boolean> {
         if (readBytes < 4) {
             return Triple("0x00000000", Pair(0, 0), false)
         }
@@ -46,37 +59,40 @@ object PkgInspector {
         } else {
             0
         }
+        val _ = titleId
         return Triple(String.format(Locale.US, "0x%08X", magic), Pair(version, entries), isCnt)
     }
 
     fun inspectFile(file: File): PkgInfo {
         val size = if (file.exists()) file.length() else 0L
-        val header = ByteArray(16)
+        val sample = ByteArray(4096)
         var read = 0
         try {
             file.inputStream().use { input ->
-                read = input.read(header).coerceAtLeast(0)
+                read = input.read(sample).coerceAtLeast(0)
             }
         } catch (_: Exception) {
         }
-        val (magicHex, meta, isCnt) = parseHeader(header, read)
+        val titleId = extractTitleId(sample, read)
+        val (magicHex, meta, isCnt) = parseHeader(sample, read, titleId)
         return PkgInfo(
             name = file.name,
             sizeBytes = size,
             magicHex = magicHex,
             isCntPkg = isCnt,
             headerVersion = meta.first,
-            entryCount = meta.second
+            entryCount = meta.second,
+            detectedTitleId = titleId
         )
     }
 
     fun inspectUri(resolver: ContentResolver, uri: Uri, fallbackName: String): PkgInfo {
         var size = 0L
-        val header = ByteArray(16)
+        val sample = ByteArray(4096)
         var read = 0
         try {
             resolver.openInputStream(uri)?.use { input: InputStream ->
-                read = input.read(header).coerceAtLeast(0)
+                read = input.read(sample).coerceAtLeast(0)
                 var totalRead = read.toLong()
                 val skipBuf = ByteArray(8192)
                 while (true) {
@@ -88,14 +104,16 @@ object PkgInspector {
             }
         } catch (_: Exception) {
         }
-        val (magicHex, meta, isCnt) = parseHeader(header, read)
+        val titleId = extractTitleId(sample, read)
+        val (magicHex, meta, isCnt) = parseHeader(sample, read, titleId)
         return PkgInfo(
             name = fallbackName,
             sizeBytes = size,
             magicHex = magicHex,
             isCntPkg = isCnt,
             headerVersion = meta.first,
-            entryCount = meta.second
+            entryCount = meta.second,
+            detectedTitleId = titleId
         )
     }
 }

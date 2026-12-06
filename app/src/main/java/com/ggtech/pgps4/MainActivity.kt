@@ -265,6 +265,7 @@ class MainActivity : ComponentActivity() {
 
     private fun scanAndRefreshPkgs() {
         val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
         runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
         val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
             .distinctBy { it.name }
@@ -371,7 +372,7 @@ private fun Pgps4HomeScreen(
     onProbeFexClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
-    var showFullLog by remember { mutableStateOf(false) }
+    var activeSection by remember { mutableStateOf("games") }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -384,59 +385,88 @@ private fun Pgps4HomeScreen(
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
             Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
-            Text(text = "Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
-            Text(text = "Source: $folderLabel")
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onImportPkgClick) {
-                    Text("Import PKG")
+                Button(onClick = { activeSection = "games" }) {
+                    Text("Games (${pkgItems.size})")
                 }
-                Button(onClick = onSelectFolderClick) {
-                    Text("Game Folder")
+                Button(onClick = { activeSection = "fex" }) {
+                    Text("ARM64+FEX")
                 }
-                Button(onClick = onRefreshPkgs) {
-                    Text("Refresh")
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onPickFexBinClick) {
-                    Text("Load FEXLoader")
-                }
-                Button(onClick = onPickRootfsClick) {
-                    Text("Load RootFS")
-                }
-                Button(onClick = onProbeFexClick) {
-                    Text("Probe FEX")
+                Button(onClick = { activeSection = "logs" }) {
+                    Text("Native & Logs")
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { showFullLog = !showFullLog }) {
-                    Text(if (showFullLog) "Hide Log" else "View Probe Log")
-                }
-            }
-
-            if (showFullLog) {
-                Text(
-                    text = runtimeState?.fullProbeLog ?: "No log available",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Text(text = "PKG Files (${pkgItems.size}):", style = MaterialTheme.typography.titleMedium)
-
-            if (pkgItems.isEmpty()) {
-                Text(text = "Koi PKG file nahi mili.")
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(pkgItems) { pkg ->
-                        val headerLabel = if (pkg.isCntPkg) {
-                            "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount})"
-                        } else {
-                            "Non-CNT (${pkg.magicHex})"
+            when (activeSection) {
+                "fex" -> {
+                    Text(text = "FEX Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "Exec Check: ${runtimeState?.nativeExecCheck ?: "N/A"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    val subdirs = runtimeState?.rootfsSubdirsPresent ?: emptyList()
+                    Text(
+                        text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None detected" else subdirs.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPickFexBinClick) {
+                            Text("Load FEXLoader")
                         }
-                        Text(text = "• ${pkg.name} — ${pkg.formattedSize()} [$headerLabel]")
+                        Button(onClick = onPickRootfsClick) {
+                            Text("Load RootFS")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onProbeFexClick) {
+                            Text("Probe FEX")
+                        }
+                        Button(onClick = onRefreshPkgs) {
+                            Text("Refresh")
+                        }
+                    }
+                }
+
+                "logs" -> {
+                    Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
+                    Button(onClick = onRefreshPkgs) {
+                        Text("Reload Logs")
+                    }
+                    Text(
+                        text = runtimeState?.fullProbeLog ?: "No log available",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                else -> {
+                    Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onImportPkgClick) {
+                            Text("Import PKG")
+                        }
+                        Button(onClick = onSelectFolderClick) {
+                            Text("Game Folder")
+                        }
+                        Button(onClick = onRefreshPkgs) {
+                            Text("Refresh")
+                        }
+                    }
+
+                    if (pkgItems.isEmpty()) {
+                        Text(text = "Koi PKG file nahi mili.")
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(pkgItems) { pkg ->
+                                val idPart = pkg.detectedTitleId?.let { " | $it" } ?: ""
+                                val headerLabel = if (pkg.isCntPkg) {
+                                    "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}$idPart)"
+                                } else {
+                                    "Non-CNT (${pkg.magicHex}$idPart)"
+                                }
+                                Text(text = "• ${pkg.name} — ${pkg.formattedSize()} [$headerLabel]")
+                            }
+                        }
                     }
                 }
             }

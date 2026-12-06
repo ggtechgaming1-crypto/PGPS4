@@ -18,8 +18,11 @@ data class FexRuntimeState(
     val fexBinaryPresent: Boolean,
     val fexBinaryExecutable: Boolean,
     val fexElfArch: String,
+    val fexElfClass: String,
+    val nativeExecCheck: String,
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
+    val rootfsSubdirsPresent: List<String>,
     val lastProbeSummary: String,
     val fullProbeLog: String,
     val fexDirPath: String
@@ -30,7 +33,7 @@ data class FexRuntimeState(
         val bin = when {
             !fexBinaryPresent -> "FEX-Bin:Missing"
             !fexBinaryExecutable -> "FEX-Bin:NoExec($fexElfArch)"
-            else -> "FEX-Bin:OK($fexElfArch)"
+            else -> "FEX-Bin:OK($fexElfArch/$fexElfClass)"
         }
         val rfs = if (rootfsPresent) "RootFS:OK($rootfsEntryCount)" else "RootFS:Missing"
         return "$abi | $cfg | $bin | $rfs"
@@ -38,6 +41,8 @@ data class FexRuntimeState(
 }
 
 object FexRuntimeManager {
+
+    private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "etc", "var", "tmp", "dev", "proc", "sys")
 
     private const val DEFAULT_FEX_CONFIG = """{
   "arch": "arm64",
@@ -49,29 +54,35 @@ object FexRuntimeManager {
 }
 """
 
-    private fun inspectElfArch(file: File): String {
-        if (!file.exists() || !file.isFile || file.length() < 20L) return "None"
+    private fun inspectElfDetails(file: File): Pair<String, String> {
+        if (!file.exists() || !file.isFile || file.length() < 20L) return Pair("None", "-")
         return try {
             file.inputStream().use { input ->
                 val header = ByteArray(20)
                 val read = input.read(header)
-                if (read < 20) return "Short"
+                if (read < 20) return Pair("Short", "-")
                 val isElf = header[0] == 0x7F.toByte() &&
                     header[1] == 'E'.code.toByte() &&
                     header[2] == 'L'.code.toByte() &&
                     header[3] == 'F'.code.toByte()
-                if (!isElf) return "NotELF"
+                if (!isElf) return Pair("NotELF", "-")
+                val elfClass = when (header[4].toInt()) {
+                    1 -> "ELF32"
+                    2 -> "ELF64"
+                    else -> "CLS?"
+                }
                 val eMachine = ByteBuffer.wrap(header, 18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-                when (eMachine) {
+                val arch = when (eMachine) {
                     0xB7 -> "AArch64"
                     0x3E -> "x86_64"
                     0x28 -> "ARM32"
                     0x03 -> "x86"
-                    else -> String.format(Locale.US, "ELF(0x%02X)", eMachine)
+                    else -> String.format(Locale.US, "0x%02X", eMachine)
                 }
+                Pair(arch, elfClass)
             }
         } catch (_: Exception) {
-            "ReadErr"
+            Pair("ReadErr", "-")
         }
     }
 
@@ -107,7 +118,7 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(1200)
+            probeLog.readText().trim().takeLast(1400)
         } else {
             "Probe not run yet."
         }
@@ -118,6 +129,15 @@ object FexRuntimeManager {
         }
 
         val rootfsEntries = rootfsDir.listFiles()?.size ?: 0
+        val matchedSubdirs = COMMON_ROOTFS_DIRS.filter { sub ->
+            File(rootfsDir, sub).exists()
+        }
+        val (elfArch, elfClass) = inspectElfDetails(fexBinary)
+        val execCheck = if (fexBinary.exists()) {
+            NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
+        } else {
+            "missing"
+        }
         val abis = Build.SUPPORTED_ABIS?.toList() ?: emptyList()
 
         return FexRuntimeState(
@@ -127,9 +147,12 @@ object FexRuntimeManager {
             fexConfigReady = configFile.exists() && configFile.length() > 0L,
             fexBinaryPresent = fexBinary.exists() && fexBinary.isFile && fexBinary.length() > 0L,
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
-            fexElfArch = inspectElfArch(fexBinary),
+            fexElfArch = elfArch,
+            fexElfClass = elfClass,
+            nativeExecCheck = execCheck,
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,
+            rootfsSubdirsPresent = matchedSubdirs,
             lastProbeSummary = probeSummary,
             fullProbeLog = fullLogText,
             fexDirPath = fexRoot.absolutePath
@@ -149,6 +172,7 @@ object FexRuntimeManager {
             return msg
         }
 
+        val execInfo = NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
         return try {
             val process = ProcessBuilder(fexBinary.absolutePath, "--version")
                 .directory(fexRoot)
@@ -158,19 +182,19 @@ object FexRuntimeManager {
             val output = process.inputStream.bufferedReader().use { it.readText().trim() }
             if (!finished) {
                 process.destroyForcibly()
-                val msg = "Probe timeout (>5s)"
+                val msg = "Probe timeout (>5s) [$execInfo]"
                 probeLog.writeText("$msg\n$output\n")
                 msg
             } else {
                 val code = process.exitValue()
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
-                val msg = "Exit $code: ${firstLine.take(90)}"
-                probeLog.writeText("$msg\n$output\n")
+                val msg = "Exit $code: ${firstLine.take(85)}"
+                probeLog.writeText("$msg\nNativeExec: $execInfo\n$output\n")
                 msg
             }
         } catch (e: Exception) {
             val msg = "Probe error: ${e.javaClass.simpleName}: ${e.message}"
-            probeLog.writeText("$msg\n")
+            probeLog.writeText("$msg\nNativeExec: $execInfo\n")
             msg
         }
     }
