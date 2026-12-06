@@ -7,6 +7,8 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -55,6 +57,10 @@ data class FexRuntimeState(
 object FexRuntimeManager {
 
     private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "etc", "var", "tmp", "dev", "proc", "sys")
+
+    private fun nowStamp(): String {
+        return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    }
 
     private fun buildDefaultConfigJson(threads: Int): String {
         val safeThreads = threads.coerceAtLeast(1)
@@ -157,12 +163,12 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(1400)
+            probeLog.readText().trim().takeLast(1800)
         } else {
             "Probe not run yet."
         }
         val probeSummary = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readLines().firstOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
+            probeLog.readLines().lastOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
         } else {
             "Probe not run yet"
         }
@@ -199,42 +205,47 @@ object FexRuntimeManager {
         )
     }
 
-    fun runFexProbe(pgps4Root: File): String {
+    fun runFexProbe(pgps4Root: File, argFlag: String = "--version"): String {
         val fexRoot = File(pgps4Root, "runtime/fex")
+        val rootfsDir = File(fexRoot, "rootfs")
         val logsDir = File(fexRoot, "logs")
         if (!logsDir.exists()) logsDir.mkdirs()
         val probeLog = File(logsDir, "probe.log")
         val fexBinary = File(fexRoot, "bin/FEXLoader")
+        val stamp = nowStamp()
 
         if (!fexBinary.exists() || !fexBinary.isFile) {
-            val msg = "Probe skipped: FEXLoader missing at ${fexBinary.absolutePath}"
-            probeLog.writeText("$msg\n")
+            val msg = "[$stamp] Probe skipped: FEXLoader missing"
+            probeLog.appendText("$msg\n")
             return msg
         }
 
         val execInfo = NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
         return try {
-            val process = ProcessBuilder(fexBinary.absolutePath, "--version")
+            val pb = ProcessBuilder(fexBinary.absolutePath, argFlag)
                 .directory(fexRoot)
                 .redirectErrorStream(true)
-                .start()
+            pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
+            pb.environment()["FEX_APP_CONFIG"] = File(fexRoot, "config/fex_default.json").absolutePath
+
+            val process = pb.start()
             val finished = process.waitFor(5, TimeUnit.SECONDS)
             val output = process.inputStream.bufferedReader().use { it.readText().trim() }
             if (!finished) {
                 process.destroyForcibly()
-                val msg = "Probe timeout (>5s) [$execInfo]"
-                probeLog.writeText("$msg\n$output\n")
+                val msg = "[$stamp] Probe timeout (>5s) [$execInfo]"
+                probeLog.appendText("$msg\n$output\n")
                 msg
             } else {
                 val code = process.exitValue()
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
-                val msg = "Exit $code: ${firstLine.take(85)}"
-                probeLog.writeText("$msg\nNativeExec: $execInfo\n$output\n")
+                val msg = "[$stamp] Exit $code ($argFlag): ${firstLine.take(75)}"
+                probeLog.appendText("$msg\nNativeExec: $execInfo\n$output\n")
                 msg
             }
         } catch (e: Exception) {
-            val msg = "Probe error: ${e.javaClass.simpleName}: ${e.message}"
-            probeLog.writeText("$msg\nNativeExec: $execInfo\n")
+            val msg = "[$stamp] Probe error: ${e.javaClass.simpleName}: ${e.message}"
+            probeLog.appendText("$msg\nNativeExec: $execInfo\n")
             msg
         }
     }

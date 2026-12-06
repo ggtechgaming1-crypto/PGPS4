@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var hasPermissionState = mutableStateOf(false)
     private var autoRequestedOnce = false
     private var pkgItemsState = mutableStateOf<List<PkgInfo>>(emptyList())
+    private var selectedPkgState = mutableStateOf<PkgInfo?>(null)
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
     private var runtimeState = mutableStateOf<FexRuntimeState?>(null)
     private var nativeInfoState = mutableStateOf("Native:Pending")
@@ -142,12 +144,14 @@ class MainActivity : ComponentActivity() {
                         runtimeState = runtimeState.value,
                         nativeInfo = nativeInfoState.value,
                         pkgItems = pkgItemsState.value,
+                        selectedPkg = selectedPkgState.value,
+                        onSelectPkg = { pkg -> selectedPkgState.value = pkg },
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
                         onSyncConfigClick = { syncFexConfig() },
-                        onProbeFexClick = { runFexDiagnosticProbe() },
+                        onProbeFexClick = { flag -> runFexDiagnosticProbe(flag) },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
                 }
@@ -194,14 +198,14 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun runFexDiagnosticProbe() {
+    private fun runFexDiagnosticProbe(argFlag: String) {
         if (!hasStoragePermission()) {
             requestStoragePermission()
             return
         }
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-            val summary = FexRuntimeManager.runFexProbe(rootDir)
+            val summary = FexRuntimeManager.runFexProbe(rootDir, argFlag)
             val nativeNow = NativeRuntimeBridge.inspectSystem()
             runOnUiThread {
                 nativeInfoState.value = nativeNow
@@ -236,6 +240,7 @@ class MainActivity : ComponentActivity() {
             scanAndRefreshPkgs()
         } else {
             pkgItemsState.value = emptyList()
+            selectedPkgState.value = null
             runtimeState.value = null
         }
     }
@@ -294,6 +299,12 @@ class MainActivity : ComponentActivity() {
             .distinctBy { it.name }
             .sortedBy { it.name.lowercase() }
         pkgItemsState.value = combined
+        val currentSelectedName = selectedPkgState.value?.name
+        selectedPkgState.value = if (currentSelectedName != null) {
+            combined.find { it.name == currentSelectedName } ?: combined.firstOrNull()
+        } else {
+            combined.firstOrNull()
+        }
     }
 
     private fun requestStoragePermission() {
@@ -388,12 +399,14 @@ private fun Pgps4HomeScreen(
     runtimeState: FexRuntimeState?,
     nativeInfo: String,
     pkgItems: List<PkgInfo>,
+    selectedPkg: PkgInfo?,
+    onSelectPkg: (PkgInfo) -> Unit,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
-    onProbeFexClick: () -> Unit,
+    onProbeFexClick: (String) -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
     var activeSection by remember { mutableStateOf("games") }
@@ -450,11 +463,11 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onSyncConfigClick) {
                             Text("Sync Config")
                         }
-                        Button(onClick = onProbeFexClick) {
-                            Text("Probe FEX")
+                        Button(onClick = { onProbeFexClick("--version") }) {
+                            Text("Probe --ver")
                         }
-                        Button(onClick = onRefreshPkgs) {
-                            Text("Refresh")
+                        Button(onClick = { onProbeFexClick("--help") }) {
+                            Text("Probe --help")
                         }
                     }
                 }
@@ -472,6 +485,13 @@ private fun Pgps4HomeScreen(
 
                 else -> {
                     Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
+                    if (selectedPkg != null) {
+                        val titlePart = selectedPkg.detectedTitleId ?: "No CUSA ID in header"
+                        Text(
+                            text = "Selected: ${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, $titlePart)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onImportPkgClick) {
                             Text("Import PKG")
@@ -490,12 +510,16 @@ private fun Pgps4HomeScreen(
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(pkgItems) { pkg ->
                                 val idPart = pkg.detectedTitleId?.let { " | $it" } ?: ""
+                                val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
                                 val headerLabel = if (pkg.isCntPkg) {
                                     "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}$idPart)"
                                 } else {
                                     "Non-CNT (${pkg.magicHex}$idPart)"
                                 }
-                                Text(text = "• ${pkg.name} — ${pkg.formattedSize()} [$headerLabel]")
+                                Text(
+                                    text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",
+                                    modifier = Modifier.clickable { onSelectPkg(pkg) }
+                                )
                             }
                         }
                     }
