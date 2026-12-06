@@ -556,7 +556,7 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             pos += static_cast<size_t>(opSize);
             writeReg(r, opSize, hasRex, imm);
             nextRip = rip + pos;
-        } else if ((op & 0xC4) == 0x00 && (op & 7) <= 5) {
+        } else if ((op & 0xC0) == 0x00 && (op & 7) <= 5) {
             // Standard ALU group: ADD(00..05), OR(08..0D), ADC(10..15), SBB(18..1D), AND(20..25), SUB(28..2D), XOR(30..35), CMP(38..3D)
             uint8_t aluOp = (op >> 3) & 7;
             uint8_t sub = op & 7;

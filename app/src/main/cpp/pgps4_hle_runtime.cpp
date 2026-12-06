@@ -417,7 +417,7 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
             if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) break;
 
             // Step guest x86_64 CPU burst per frame
-            X86CpuReport cpuRep = gGuestCpu.runBurst(gActiveModule, 128ULL);
+            X86CpuReport cpuRep = gGuestCpu.runBurst(gActiveModule, 16384ULL);
 
             SessionPadInput pad = snapshotPad();
             float dx = (static_cast<float>(pad.lx) - 128.0f) / 128.0f;
