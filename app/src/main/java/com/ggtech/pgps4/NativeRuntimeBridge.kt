@@ -77,12 +77,39 @@ object NativeRuntimeBridge {
         }
     }
 
-    fun runVulkanSurfaceTest(surface: Surface): String {
-        if (!loaded) return "VkSurfaceTest:NativeNotLoaded"
+    fun startVulkanLoop(surface: Surface): String {
+        if (!loaded) return "Loop:NativeNotLoaded"
         return try {
-            nativeRunVulkanSurfaceTest(surface)
+            nativeStartVulkanLoop(surface)
         } catch (t: Throwable) {
-            "VkSurfaceTest:Err(${t.javaClass.simpleName})"
+            "Loop:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun stopVulkanLoop(): String {
+        if (!loaded) return "Loop:NativeNotLoaded"
+        return try {
+            nativeStopVulkanLoop()
+        } catch (t: Throwable) {
+            "Loop:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun getVulkanLoopStats(): String {
+        if (!loaded) return "Loop:NativeNotLoaded"
+        return try {
+            nativeGetVulkanLoopStats()
+        } catch (t: Throwable) {
+            "Loop:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun testAudioOut(playTone: Boolean): String {
+        if (!loaded) return "AAudio:NativeNotLoaded"
+        return try {
+            nativeTestAudioOut(playTone)
+        } catch (t: Throwable) {
+            "AAudio:Err(${t.javaClass.simpleName})"
         }
     }
 
@@ -93,5 +120,8 @@ object NativeRuntimeBridge {
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String
     private external fun nativeInspectVulkanPs4Compat(): String
-    private external fun nativeRunVulkanSurfaceTest(surface: Surface): String
+    private external fun nativeStartVulkanLoop(surface: Surface): String
+    private external fun nativeStopVulkanLoop(): String
+    private external fun nativeGetVulkanLoopStats(): String
+    private external fun nativeTestAudioOut(playTone: Boolean): String
 }

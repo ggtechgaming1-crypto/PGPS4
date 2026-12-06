@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -68,12 +70,24 @@ class MainActivity : ComponentActivity() {
     private var guestVaInfoState = mutableStateOf("GuestVA:Pending")
     private var vulkanInfoState = mutableStateOf("Vulkan:Pending")
     private var vulkanPs4CompatState = mutableStateOf("PS4-Vulkan:Pending")
-    private var vulkanSurfaceResultState = mutableStateOf("Not tested yet")
+    private var vulkanLoopRunningState = mutableStateOf(false)
+    private var vulkanLoopStatsState = mutableStateOf("Loop:Idle")
+    private var audioInfoState = mutableStateOf("AAudio:Pending")
     private var controllerState = mutableStateOf(DualShockState())
     private var selectedTreeUri: Uri? = null
 
     @Volatile
     private var activeRenderSurface: Surface? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val statsPollRunnable = object : Runnable {
+        override fun run() {
+            if (vulkanLoopRunningState.value) {
+                vulkanLoopStatsState.value = NativeRuntimeBridge.getVulkanLoopStats()
+                mainHandler.postDelayed(this, 450L)
+            }
+        }
+    }
 
     private val pkgPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -186,7 +200,12 @@ class MainActivity : ComponentActivity() {
                 } else {
                     Pgps4HomeScreen(
                         activeSection = activeTabState.value,
-                        onChangeSection = { tab -> activeTabState.value = tab },
+                        onChangeSection = { tab ->
+                            if (tab != "gpu" && vulkanLoopRunningState.value) {
+                                stopVulkanRenderLoop()
+                            }
+                            activeTabState.value = tab
+                        },
                         folderLabel = selectedFolderLabelState.value,
                         runtimeState = runtimeState.value,
                         nativeInfo = nativeInfoState.value,
@@ -194,10 +213,30 @@ class MainActivity : ComponentActivity() {
                         guestVaInfo = guestVaInfoState.value,
                         vulkanInfo = vulkanInfoState.value,
                         vulkanPs4Compat = vulkanPs4CompatState.value,
-                        vulkanSurfaceResult = vulkanSurfaceResultState.value,
-                        onSurfaceChanged = { surf -> activeRenderSurface = surf },
-                        onRunVulkanSurfaceTest = { runVulkanSurfaceFrameTest() },
+                        vulkanLoopRunning = vulkanLoopRunningState.value,
+                        vulkanLoopStats = vulkanLoopStatsState.value,
+                        audioInfo = audioInfoState.value,
+                        onSurfaceChanged = { surf ->
+                            if (surf == null && vulkanLoopRunningState.value) {
+                                stopVulkanRenderLoop()
+                            }
+                            activeRenderSurface = surf
+                        },
+                        onToggleVulkanLoop = {
+                            if (vulkanLoopRunningState.value) {
+                                stopVulkanRenderLoop()
+                            } else {
+                                startVulkanRenderLoop()
+                            }
+                        },
+                        onPlayAudioTone = { runAudioToneTest() },
                         controllerState = controllerState.value,
+                        onVirtualPadButton = { btn ->
+                            controllerState.value = DualShockInputMapper.toggleVirtualButton(controllerState.value, btn)
+                        },
+                        onClearPadButtons = {
+                            controllerState.value = DualShockInputMapper.clearVirtualButtons(controllerState.value)
+                        },
                         pkgItems = pkgItemsState.value,
                         selectedPkg = selectedPkgState.value,
                         unpackedGames = unpackedGamesState.value,
@@ -235,6 +274,16 @@ class MainActivity : ComponentActivity() {
         refreshPermissionAndFiles()
     }
 
+    override fun onPause() {
+        stopVulkanRenderLoop()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        stopVulkanRenderLoop()
+        super.onDestroy()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val updated = DualShockInputMapper.applyKeyEvent(controllerState.value, event)
         if (updated != null) {
@@ -268,17 +317,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun runVulkanSurfaceFrameTest() {
+    private fun startVulkanRenderLoop() {
         val surf = activeRenderSurface
         if (surf == null || !surf.isValid) {
             Toast.makeText(this, "Surface ready nahi hai", Toast.LENGTH_SHORT).show()
             return
         }
-        vulkanSurfaceResultState.value = "Running Vulkan Swapchain test..."
+        val res = NativeRuntimeBridge.startVulkanLoop(surf)
+        vulkanLoopStatsState.value = res
+        if (res == "Loop:Started") {
+            vulkanLoopRunningState.value = true
+            mainHandler.removeCallbacks(statsPollRunnable)
+            mainHandler.postDelayed(statsPollRunnable, 350L)
+        } else {
+            Toast.makeText(this, res, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun stopVulkanRenderLoop() {
+        mainHandler.removeCallbacks(statsPollRunnable)
+        if (vulkanLoopRunningState.value) {
+            vulkanLoopRunningState.value = false
+            vulkanLoopStatsState.value = NativeRuntimeBridge.stopVulkanLoop()
+        } else {
+            NativeRuntimeBridge.stopVulkanLoop()
+        }
+    }
+
+    private fun runAudioToneTest() {
         Thread {
-            val res = NativeRuntimeBridge.runVulkanSurfaceTest(surf)
+            val res = NativeRuntimeBridge.testAudioOut(playTone = true)
             runOnUiThread {
-                vulkanSurfaceResultState.value = res
+                audioInfoState.value = res
                 Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
             }
         }.start()
@@ -316,6 +386,7 @@ class MainActivity : ComponentActivity() {
         guestVaInfoState.value = NativeRuntimeBridge.testGuestAddressSpace()
         vulkanInfoState.value = NativeRuntimeBridge.inspectVulkan()
         vulkanPs4CompatState.value = NativeRuntimeBridge.inspectVulkanPs4Compat()
+        audioInfoState.value = NativeRuntimeBridge.testAudioOut(playTone = false)
         refreshGamepads()
     }
 
@@ -429,6 +500,7 @@ class MainActivity : ComponentActivity() {
                 val currentGuestVa = NativeRuntimeBridge.testGuestAddressSpace()
                 val currentVulkan = NativeRuntimeBridge.inspectVulkan()
                 val currentPs4Vk = NativeRuntimeBridge.inspectVulkanPs4Compat()
+                val currentAudio = NativeRuntimeBridge.testAudioOut(playTone = false)
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val msg = FexRuntimeManager.appendDiagnosticSnapshot(
                     rootDir,
@@ -438,7 +510,8 @@ class MainActivity : ComponentActivity() {
                     currentGuestVa,
                     currentVulkan,
                     currentPs4Vk,
-                    vulkanSurfaceResultState.value,
+                    vulkanLoopStatsState.value,
+                    currentAudio,
                     selectedPkgState.value,
                     inspectedBinState.value,
                     pads.size
@@ -450,6 +523,7 @@ class MainActivity : ComponentActivity() {
                     guestVaInfoState.value = currentGuestVa
                     vulkanInfoState.value = currentVulkan
                     vulkanPs4CompatState.value = currentPs4Vk
+                    audioInfoState.value = currentAudio
                     controllerState.value = controllerState.value.copy(connectedGamepads = pads)
                     runtimeState.value = refreshed
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -742,10 +816,15 @@ private fun Pgps4HomeScreen(
     guestVaInfo: String,
     vulkanInfo: String,
     vulkanPs4Compat: String,
-    vulkanSurfaceResult: String,
+    vulkanLoopRunning: Boolean,
+    vulkanLoopStats: String,
+    audioInfo: String,
     onSurfaceChanged: (Surface?) -> Unit,
-    onRunVulkanSurfaceTest: () -> Unit,
+    onToggleVulkanLoop: () -> Unit,
+    onPlayAudioTone: () -> Unit,
     controllerState: DualShockState,
+    onVirtualPadButton: (String) -> Unit,
+    onClearPadButtons: () -> Unit,
     pkgItems: List<PkgInfo>,
     selectedPkg: PkgInfo?,
     unpackedGames: List<Ps4BinaryInfo>,
@@ -794,7 +873,7 @@ private fun Pgps4HomeScreen(
                     Text("Games (${pkgItems.size + unpackedGames.size})")
                 }
                 Button(onClick = { onChangeSection("fex") }) { Text("FEX") }
-                Button(onClick = { onChangeSection("gpu") }) { Text("GPU/Sys") }
+                Button(onClick = { onChangeSection("gpu") }) { Text("GPU/Audio") }
                 Button(onClick = { onChangeSection("pad") }) {
                     Text("Pad (${controllerState.connectedGamepads.size})")
                 }
@@ -889,7 +968,7 @@ private fun Pgps4HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(text = "Live Vulkan Swapchain Surface", style = MaterialTheme.typography.titleMedium)
+                        Text(text = "Live 60fps Vulkan Swapchain", style = MaterialTheme.typography.titleMedium)
                         AndroidView(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -910,11 +989,18 @@ private fun Pgps4HomeScreen(
                                 }
                             }
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onRunVulkanSurfaceTest) { Text("Render Vulkan Frame") }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(onClick = onToggleVulkanLoop) {
+                                Text(if (vulkanLoopRunning) "Stop Vulkan Loop" else "Start 60fps Loop")
+                            }
+                            Button(onClick = onPlayAudioTone) { Text("Test 48kHz Audio") }
                             Button(onClick = onRefreshAll) { Text("Re-Probe HW") }
                         }
-                        Text(text = vulkanSurfaceResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = vulkanLoopStats, style = MaterialTheme.typography.bodySmall)
+                        Text(text = audioInfo, style = MaterialTheme.typography.bodySmall)
 
                         Text(text = "Vulkan GPU", style = MaterialTheme.typography.titleMedium)
                         Text(text = vulkanInfo, style = MaterialTheme.typography.bodySmall)
@@ -939,8 +1025,11 @@ private fun Pgps4HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(text = "DualShock 4 Input Mapper (Live)", style = MaterialTheme.typography.titleMedium)
-                        Button(onClick = onRefreshGamepads) { Text("Scan Controllers") }
+                        Text(text = "DualShock 4 (OrbisPad Bitmask Live)", style = MaterialTheme.typography.titleMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onRefreshGamepads) { Text("Scan Controllers") }
+                            Button(onClick = onClearPadButtons) { Text("Clear Pad") }
+                        }
                         if (controllerState.connectedGamepads.isEmpty()) {
                             Text(text = "Koi physical gamepad connected nahi mila.", style = MaterialTheme.typography.bodySmall)
                         } else {
@@ -949,11 +1038,35 @@ private fun Pgps4HomeScreen(
                             }
                         }
                         Text(
+                            text = "OrbisPad Mask: ${controllerState.orbisPadBitmaskHex()}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
                             text = "Pressed: ${if (controllerState.pressedButtons.isEmpty()) "None" else controllerState.pressedButtons.joinToString(", ")}",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(text = controllerState.sticksSummary(), style = MaterialTheme.typography.bodySmall)
                         Text(text = "Last Event: ${controllerState.lastEvent}", style = MaterialTheme.typography.bodySmall)
+
+                        Text(text = "Virtual DS4 Test Buttons (Tap to Hold/Release)", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { onVirtualPadButton("Cross (X)") }) { Text("Cross") }
+                            Button(onClick = { onVirtualPadButton("Circle (O)") }) { Text("Circle") }
+                            Button(onClick = { onVirtualPadButton("Square") }) { Text("Square") }
+                            Button(onClick = { onVirtualPadButton("Triangle") }) { Text("Tri") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { onVirtualPadButton("L1") }) { Text("L1") }
+                            Button(onClick = { onVirtualPadButton("R1") }) { Text("R1") }
+                            Button(onClick = { onVirtualPadButton("Options") }) { Text("Opt") }
+                            Button(onClick = { onVirtualPadButton("Share") }) { Text("Share") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = { onVirtualPadButton("D-Up") }) { Text("Up") }
+                            Button(onClick = { onVirtualPadButton("D-Down") }) { Text("Down") }
+                            Button(onClick = { onVirtualPadButton("D-Left") }) { Text("Left") }
+                            Button(onClick = { onVirtualPadButton("D-Right") }) { Text("Right") }
+                        }
                     }
                 }
 
@@ -1026,15 +1139,15 @@ private fun Pgps4HomeScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 val binLabel = inspectedBin.sfoTitle ?: inspectedBin.name
                                 Text(
-                                    text = "ELF/SELF: $binLabel | ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType}",
+                                    text = "ELF/SELF: $binLabel | ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType} | CRC:${inspectedBin.headerCrc32Hex}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Load:${inspectedBin.formattedLoadFootprint()}",
+                                    text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount}(need:${inspectedBin.sceNeededModulesCount})",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}",
+                                    text = "Load:${inspectedBin.formattedLoadFootprint()} | HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

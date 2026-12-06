@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.zip.CRC32
 
 data class ElfSegmentInfo(
     val typeName: String,
@@ -27,6 +28,7 @@ data class Ps4BinaryInfo(
     val filePath: String?,
     val iconPath: String?,
     val sizeBytes: Long,
+    val headerCrc32Hex: String,
     val format: String,
     val magicHex: String,
     val elfType: String,
@@ -34,6 +36,8 @@ data class Ps4BinaryInfo(
     val entryPointHex: String,
     val programHeaders: Int,
     val selfSegments: Int,
+    val dynamicTagsCount: Int,
+    val sceNeededModulesCount: Int,
     val loadVaddrMin: Long,
     val loadVaddrMax: Long,
     val totalLoadMemBytes: Long,
@@ -149,6 +153,13 @@ object Ps4ElfInspector {
             .toList()
     }
 
+    private fun computeCrc32Hex(buf: ByteArray, len: Int): String {
+        if (len <= 0) return "00000000"
+        val crc = CRC32()
+        crc.update(buf, 0, len)
+        return String.format(Locale.US, "%08X", crc.value)
+    }
+
     private fun parseBytes(
         name: String,
         filePath: String?,
@@ -159,12 +170,14 @@ object Ps4ElfInspector {
         sfoTitle: String?,
         sfoTitleId: String?
     ): Ps4BinaryInfo {
+        val crcHex = computeCrc32Hex(sample, readBytes.coerceAtMost(65536))
         if (readBytes < 4) {
             return Ps4BinaryInfo(
                 name = name,
                 filePath = filePath,
                 iconPath = iconPath,
                 sizeBytes = sizeBytes,
+                headerCrc32Hex = crcHex,
                 format = "Empty/Short",
                 magicHex = "0x00000000",
                 elfType = "-",
@@ -172,6 +185,8 @@ object Ps4ElfInspector {
                 entryPointHex = "-",
                 programHeaders = 0,
                 selfSegments = 0,
+                dynamicTagsCount = 0,
+                sceNeededModulesCount = 0,
                 loadVaddrMin = 0L,
                 loadVaddrMax = 0L,
                 totalLoadMemBytes = 0L,
@@ -218,6 +233,8 @@ object Ps4ElfInspector {
         var elfMachine = "-"
         var entryHex = "-"
         var phNum = 0
+        var dynTagCount = 0
+        var sceNeededCount = 0
         val parsedSegments = mutableListOf<ElfSegmentInfo>()
         var minVa = Long.MAX_VALUE
         var maxVa = 0L
@@ -237,6 +254,9 @@ object Ps4ElfInspector {
                 phNum = bb.getShort(56).toInt() and 0xFFFF
                 entryHex = String.format(Locale.US, "0x%X", entry)
 
+                var dynFileOff = -1L
+                var dynFileSize = 0L
+
                 if (phEntSize >= 56 && phOff > 0L && phOff < readBytes.toLong()) {
                     val basePh = elfOffset + phOff.toInt()
                     val count = phNum.coerceAtMost(48)
@@ -246,6 +266,7 @@ object Ps4ElfInspector {
                         val phBb = ByteBuffer.wrap(sample, off, 56).order(ByteOrder.LITTLE_ENDIAN)
                         val pType = phBb.getInt(0)
                         val pFlags = phBb.getInt(4)
+                        val pOffset = phBb.getLong(8)
                         val pVaddr = phBb.getLong(16)
                         val pFilesz = phBb.getLong(32).coerceAtLeast(0L)
                         val pMemsz = phBb.getLong(40).coerceAtLeast(0L)
@@ -265,6 +286,28 @@ object Ps4ElfInspector {
                             val endVa = pVaddr + pMemsz
                             if (endVa > maxVa) maxVa = endVa
                             totalLoadMem += pMemsz
+                        } else if (pType == 2 && pOffset > 0L && pFilesz >= 16L) {
+                            dynFileOff = pOffset
+                            dynFileSize = pFilesz
+                        }
+                    }
+                }
+
+                // Walk Elf64_Dyn table if inside loaded sample (raw ELF64 / decrypted FSELF)
+                if (dynFileOff > 0L && dynFileSize >= 16L) {
+                    val startAbs = elfOffset + dynFileOff.toInt()
+                    val maxEntries = (dynFileSize / 16L).coerceAtMost(256L).toInt()
+                    if (startAbs > 0 && startAbs + 16 <= readBytes) {
+                        for (i in 0 until maxEntries) {
+                            val pos = startAbs + i * 16
+                            if (pos + 16 > readBytes) break
+                            val dBb = ByteBuffer.wrap(sample, pos, 16).order(ByteOrder.LITTLE_ENDIAN)
+                            val dTag = dBb.getLong(0)
+                            if (dTag == 0L) break // DT_NULL
+                            dynTagCount++
+                            if (dTag == 1L || dTag == 0x6100000FL) { // DT_NEEDED or DT_SCE_NEEDED_MODULE
+                                sceNeededCount++
+                            }
                         }
                     }
                 }
@@ -283,6 +326,7 @@ object Ps4ElfInspector {
             filePath = filePath,
             iconPath = iconPath,
             sizeBytes = sizeBytes,
+            headerCrc32Hex = crcHex,
             format = formatLabel,
             magicHex = magicHex,
             elfType = elfType,
@@ -290,6 +334,8 @@ object Ps4ElfInspector {
             entryPointHex = entryHex,
             programHeaders = phNum,
             selfSegments = selfSegments,
+            dynamicTagsCount = dynTagCount,
+            sceNeededModulesCount = sceNeededCount,
             loadVaddrMin = minVa,
             loadVaddrMax = maxVa,
             totalLoadMemBytes = totalLoadMem,

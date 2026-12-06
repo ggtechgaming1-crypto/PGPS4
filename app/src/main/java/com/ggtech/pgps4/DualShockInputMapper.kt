@@ -15,7 +15,7 @@ data class DualShockState(
     val ry: Float = 0f,
     val l2: Float = 0f,
     val r2: Float = 0f,
-    val lastEvent: String = "Koi controller button ya stick press karo"
+    val lastEvent: String = "Controller ya virtual button press karo"
 ) {
     fun sticksSummary(): String {
         return String.format(
@@ -24,12 +24,71 @@ data class DualShockState(
             lx, ly, rx, ry, l2, r2
         )
     }
+
+    fun orbisPadBitmaskHex(): String {
+        var mask = 0
+        for (btn in pressedButtons) {
+            mask = mask or DualShockInputMapper.orbisMaskForButton(btn)
+        }
+        return String.format(Locale.US, "0x%08X", mask)
+    }
 }
 
 object DualShockInputMapper {
 
+    // Standard PS4 libScePad (OrbisPadButton) bitmask values
+    private val ORBIS_BITMASKS = mapOf(
+        "L3" to 0x00000002,
+        "R3" to 0x00000004,
+        "Options" to 0x00000008,
+        "D-Up" to 0x00000010,
+        "D-Right" to 0x00000020,
+        "D-Down" to 0x00000040,
+        "D-Left" to 0x00000080,
+        "L2" to 0x00000100,
+        "R2" to 0x00000200,
+        "L1" to 0x00000400,
+        "R1" to 0x00000800,
+        "Triangle" to 0x00001000,
+        "Circle (O)" to 0x00002000,
+        "Cross (X)" to 0x00004000,
+        "Square" to 0x00008000,
+        "PS" to 0x00010000,
+        "Share" to 0x00100000
+    )
+
+    fun orbisMaskForButton(name: String): Int = ORBIS_BITMASKS[name] ?: 0
+
     private fun applyDeadzone(value: Float): Float {
         return if (abs(value) < 0.08f) 0f else value
+    }
+
+    fun toggleVirtualButton(current: DualShockState, buttonName: String): DualShockState {
+        val updated = current.pressedButtons.toMutableSet()
+        val actionStr = if (updated.contains(buttonName)) {
+            updated.remove(buttonName)
+            "RELEASE"
+        } else {
+            updated.add(buttonName)
+            "HOLD"
+        }
+        return current.copy(
+            pressedButtons = updated,
+            lastEvent = "[Touch] $buttonName $actionStr"
+        )
+    }
+
+    fun clearVirtualButtons(current: DualShockState): DualShockState {
+        return current.copy(
+            pressedButtons = emptySet(),
+            lx = 0f,
+            ly = 0f,
+            rx = 0f,
+            ry = 0f,
+            l2 = 0f,
+            r2 = 0f,
+            lastEvent = "Cleared all buttons"
+        )
     }
 
     fun inspectConnectedGamepads(): List<String> {

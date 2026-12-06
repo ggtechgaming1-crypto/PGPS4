@@ -289,7 +289,8 @@ object FexRuntimeManager {
         guestVaInfo: String,
         vulkanInfo: String,
         vulkanPs4Compat: String,
-        vulkanSurfaceResult: String,
+        vulkanLoopStats: String,
+        audioInfo: String,
         selectedPkg: PkgInfo?,
         inspectedBin: Ps4BinaryInfo?,
         gamepadCount: Int
@@ -304,7 +305,7 @@ object FexRuntimeManager {
             "none"
         }
         val binSummary = if (inspectedBin != null) {
-            "${inspectedBin.name} (${inspectedBin.format}, ${inspectedBin.elfMachine}/${inspectedBin.elfType}, entry=${inspectedBin.entryPointHex}, segs=${inspectedBin.segments.size}, load=${inspectedBin.formattedLoadFootprint()}, mods=${inspectedBin.detectedModules.size})"
+            "${inspectedBin.name} (crc=${inspectedBin.headerCrc32Hex}, ${inspectedBin.format}, ${inspectedBin.elfMachine}/${inspectedBin.elfType}, entry=${inspectedBin.entryPointHex}, segs=${inspectedBin.segments.size}, dyn=${inspectedBin.dynamicTagsCount}, load=${inspectedBin.formattedLoadFootprint()}, mods=${inspectedBin.detectedModules.size})"
         } else {
             "none"
         }
@@ -320,7 +321,8 @@ object FexRuntimeManager {
             appendLine("GuestVA: ${guestVaInfo.replace("\n", " | ")}")
             appendLine("Vulkan: ${vulkanInfo.replace("\n", " | ")}")
             appendLine("PS4-VK: ${vulkanPs4Compat.replace("\n", " | ")}")
-            appendLine("VkSurface: $vulkanSurfaceResult")
+            appendLine("VkLoop: $vulkanLoopStats")
+            appendLine("Audio: $audioInfo")
             appendLine("Gamepads: $gamepadCount")
             appendLine("RootFS: entries=${state.rootfsEntryCount}, size=${state.formattedRootfsSize()}, subdirs=${state.rootfsSubdirsPresent.joinToString(",")}")
             appendLine("SelectedPKG: $pkgSummary")
