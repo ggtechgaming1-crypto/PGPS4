@@ -47,7 +47,10 @@ jobs:
             -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF \
             -DBUILD_FEXCONFIG=OFF \
             -DBUILD_THUNKS=OFF \
-            -DENABLE_GDB_SYMBOLS=OFF
+            -DENABLE_GDB_SYMBOLS=OFF \
+            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCMAKE_CXX_MODULE_STD=OFF \
+            -DFMT_MODULE=OFF
 
       - name: Build FEXCore Static Library
         run: |
