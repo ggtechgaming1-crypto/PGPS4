@@ -221,7 +221,7 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun runFexDiagnosticProbe(argFlag: String, extraArg: String? = null) {
+    private fun runFexDiagnosticProbe(argFlag: String?, extraArg: String? = null) {
         if (!hasStoragePermission()) {
             requestStoragePermission()
             return
@@ -429,7 +429,7 @@ private fun Pgps4HomeScreen(
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
-    onProbeFexClick: (String, String?) -> Unit,
+    onProbeFexClick: (String?, String?) -> Unit,
     onClearLogsClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
@@ -500,8 +500,11 @@ private fun Pgps4HomeScreen(
                             Text("Probe --help")
                         }
                     }
-                    if (selectedPkg != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onProbeFexClick(null, null) }) {
+                            Text("Run Bare")
+                        }
+                        if (selectedPkg != null) {
                             Button(
                                 onClick = {
                                     val cleanTarget = selectedPkg.name.removePrefix("[Folder] ")

@@ -25,11 +25,22 @@ data class FexRuntimeState(
     val nativeExecCheck: String,
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
+    val rootfsSizeBytes: Long,
     val rootfsSubdirsPresent: List<String>,
     val lastProbeSummary: String,
     val fullProbeLog: String,
     val fexDirPath: String
 ) {
+    fun formattedRootfsSize(): String {
+        if (rootfsSizeBytes <= 0L) return "0.00 MB"
+        val mb = rootfsSizeBytes / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        } else {
+            String.format(Locale.US, "%.2f MB", mb)
+        }
+    }
+
     fun statusLine(): String {
         val abi = if (isArm64Device) "ARM64:OK" else "ARM64:NO"
         val cfg = if (fexConfigReady) "Cfg:OK(t$configuredThreads)" else "Cfg:Missing"
@@ -50,16 +61,30 @@ data class FexRuntimeState(
         }
         if (!fexBinaryExecutable) return "FEXLoader not executable ($nativeExecCheck)"
         if (!rootfsPresent) return "RootFS directory is empty"
-        return "ARM64 + FEXLoader(AArch64/ELF64) + RootFS files present"
+        return "ARM64 + FEXLoader(AArch64/ELF64) + RootFS(${formattedRootfsSize()}) present"
     }
 }
 
 object FexRuntimeManager {
 
-    private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "etc", "var", "tmp", "dev", "proc", "sys")
+    private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "lib64", "bin", "etc", "var", "tmp", "dev", "proc", "sys")
 
     private fun nowStamp(): String {
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    }
+
+    private fun measureDirectoryBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        val entries = dir.listFiles() ?: return 0L
+        for (entry in entries) {
+            total += if (entry.isDirectory) {
+                measureDirectoryBytes(entry)
+            } else {
+                entry.length().coerceAtLeast(0L)
+            }
+        }
+        return total
     }
 
     private fun buildDefaultConfigJson(threads: Int): String {
@@ -170,7 +195,7 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(2000)
+            probeLog.readText().trim().takeLast(2200)
         } else {
             "Probe not run yet."
         }
@@ -181,6 +206,7 @@ object FexRuntimeManager {
         }
 
         val rootfsEntries = rootfsDir.listFiles()?.size ?: 0
+        val rootfsBytes = if (rootfsEntries > 0) measureDirectoryBytes(rootfsDir) else 0L
         val matchedSubdirs = COMMON_ROOTFS_DIRS.filter { sub ->
             File(rootfsDir, sub).exists()
         }
@@ -205,6 +231,7 @@ object FexRuntimeManager {
             nativeExecCheck = execCheck,
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,
+            rootfsSizeBytes = rootfsBytes,
             rootfsSubdirsPresent = matchedSubdirs,
             lastProbeSummary = probeSummary,
             fullProbeLog = fullLogText,
@@ -212,7 +239,7 @@ object FexRuntimeManager {
         )
     }
 
-    fun runFexProbe(pgps4Root: File, argFlag: String = "--version", extraArg: String? = null): String {
+    fun runFexProbe(pgps4Root: File, argFlag: String? = "--version", extraArg: String? = null): String {
         val fexRoot = File(pgps4Root, "runtime/fex")
         val rootfsDir = File(fexRoot, "rootfs")
         val logsDir = File(fexRoot, "logs")
@@ -228,10 +255,10 @@ object FexRuntimeManager {
         }
 
         val execInfo = NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
-        val cmd = if (extraArg != null) {
-            listOf(fexBinary.absolutePath, argFlag, extraArg)
-        } else {
-            listOf(fexBinary.absolutePath, argFlag)
+        val cmd = buildList {
+            add(fexBinary.absolutePath)
+            if (argFlag != null) add(argFlag)
+            if (extraArg != null) add(extraArg)
         }
 
         return try {
@@ -252,7 +279,7 @@ object FexRuntimeManager {
             } else {
                 val code = process.exitValue()
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
-                val label = if (extraArg != null) "$argFlag $extraArg" else argFlag
+                val label = listOfNotNull(argFlag, extraArg).joinToString(" ").ifEmpty { "no-args" }
                 val msg = "[$stamp] Exit $code ($label): ${firstLine.take(70)}"
                 probeLog.appendText("$msg\nNativeExec: $execInfo\n$output\n")
                 msg
