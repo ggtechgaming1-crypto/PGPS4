@@ -1462,6 +1462,26 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             rep.state = "Paused";
             rep.stopReason = haltReason;
             appendRuntimeLog("[CPU:x86_64] " + haltReason);
+            uint64_t rBase = reinterpret_cast<uint64_t>(mod.arenaBase);
+            std::string trace = "[CPU:TraceVA]";
+            for (uint32_t k = 6; k >= 1; --k) {
+                uint64_t h = ripHistory[(ripHistIdx - k) & 7U];
+                char tb[32];
+                uint64_t va = (h >= rBase && h < rBase + mod.arenaSize) ? (h - rBase + mod.baseVaddr) : h;
+                std::snprintf(tb, sizeof(tb), " 0x%llX", static_cast<unsigned long long>(va));
+                trace += tb;
+            }
+            appendRuntimeLog(trace);
+            uint64_t prevRip = ripHistory[(ripHistIdx - 2) & 7U];
+            uint8_t pbytes[12]{};
+            if (readMem(mod, prevRip, pbytes, 12)) {
+                char pb[128];
+                std::snprintf(pb, sizeof(pb), "[CPU:PrevBytes @0x%llX] %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+                    static_cast<unsigned long long>(prevRip - rBase + mod.baseVaddr),
+                    pbytes[0], pbytes[1], pbytes[2], pbytes[3], pbytes[4],
+                    pbytes[5], pbytes[6], pbytes[7], pbytes[8], pbytes[9]);
+                appendRuntimeLog(pb);
+            }
             break;
         }
 
