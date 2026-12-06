@@ -59,13 +59,7 @@ data class Ps4BinaryInfo(
     fun formattedLoadFootprint(): String {
         if (totalLoadMemBytes <= 0L) return "0 MB"
         val mb = totalLoadMemBytes / (1024.0 * 1024.0)
-        return String.format(
-            Locale.US,
-            "%.2f MB (0x%X..0x%X)",
-            mb,
-            loadVaddrMin,
-            loadVaddrMax
-        )
+        return String.format(Locale.US, "%.2f MB (0x%X..0x%X)", mb, loadVaddrMin, loadVaddrMax)
     }
 }
 
@@ -73,49 +67,43 @@ object Ps4ElfInspector {
 
     private val MODULE_REGEX = Regex("[A-Za-z0-9_.-]{3,48}\\.(?:sprx|prx)")
 
-    private fun describeElfType(eType: Int): String {
-        return when (eType) {
-            0x0001 -> "ET_REL"
-            0x0002 -> "ET_EXEC"
-            0x0003 -> "ET_DYN"
-            0xFE00 -> "ET_SCE_EXEC"
-            0xFE10 -> "ET_SCE_REPLAY_EXEC"
-            0xFE18 -> "ET_SCE_DYNEXEC"
-            0xFE19 -> "ET_SCE_DYNAMIC"
-            else -> String.format(Locale.US, "0x%04X", eType)
-        }
+    private fun describeElfType(eType: Int): String = when (eType) {
+        0x0001 -> "ET_REL"
+        0x0002 -> "ET_EXEC"
+        0x0003 -> "ET_DYN"
+        0xFE00 -> "ET_SCE_EXEC"
+        0xFE10 -> "ET_SCE_REPLAY_EXEC"
+        0xFE18 -> "ET_SCE_DYNEXEC"
+        0xFE19 -> "ET_SCE_DYNAMIC"
+        else -> String.format(Locale.US, "0x%04X", eType)
     }
 
-    private fun describeMachine(eMachine: Int): String {
-        return when (eMachine) {
-            0x003E -> "x86_64"
-            0x00B7 -> "AArch64"
-            0x0028 -> "ARM32"
-            0x0003 -> "x86"
-            else -> String.format(Locale.US, "0x%04X", eMachine)
-        }
+    private fun describeMachine(eMachine: Int): String = when (eMachine) {
+        0x003E -> "x86_64"
+        0x00B7 -> "AArch64"
+        0x0028 -> "ARM32"
+        0x0003 -> "x86"
+        else -> String.format(Locale.US, "0x%04X", eMachine)
     }
 
-    private fun describePhType(pType: Int): String {
-        return when (pType) {
-            0x00000000 -> "PT_NULL"
-            0x00000001 -> "PT_LOAD"
-            0x00000002 -> "PT_DYNAMIC"
-            0x00000003 -> "PT_INTERP"
-            0x00000004 -> "PT_NOTE"
-            0x00000006 -> "PT_PHDR"
-            0x00000007 -> "PT_TLS"
-            0x60000000 -> "PT_SCE_RELA"
-            0x61000000 -> "PT_SCE_DYNLIBDATA"
-            0x61000001 -> "PT_SCE_PROCPARAM"
-            0x61000002 -> "PT_SCE_MODULE_PARAM"
-            0x61000010 -> "PT_SCE_RELRO"
-            0x6474E550 -> "PT_GNU_EH_FRAME"
-            0x6474E551 -> "PT_GNU_STACK"
-            0x6FFFFF00 -> "PT_SCE_COMMENT"
-            0x6FFFFF01 -> "PT_SCE_VERSION"
-            else -> String.format(Locale.US, "0x%08X", pType)
-        }
+    private fun describePhType(pType: Int): String = when (pType) {
+        0x00000000 -> "PT_NULL"
+        0x00000001 -> "PT_LOAD"
+        0x00000002 -> "PT_DYNAMIC"
+        0x00000003 -> "PT_INTERP"
+        0x00000004 -> "PT_NOTE"
+        0x00000006 -> "PT_PHDR"
+        0x00000007 -> "PT_TLS"
+        0x60000000 -> "PT_SCE_RELA"
+        0x61000000 -> "PT_SCE_DYNLIBDATA"
+        0x61000001 -> "PT_SCE_PROCPARAM"
+        0x61000002 -> "PT_SCE_MODULE_PARAM"
+        0x61000010 -> "PT_SCE_RELRO"
+        0x6474E550 -> "PT_GNU_EH_FRAME"
+        0x6474E551 -> "PT_GNU_STACK"
+        0x6FFFFF00 -> "PT_SCE_COMMENT"
+        0x6FFFFF01 -> "PT_SCE_VERSION"
+        else -> String.format(Locale.US, "0x%08X", pType)
     }
 
     private fun formatPhFlags(flags: Int): String {
@@ -146,11 +134,7 @@ object Ps4ElfInspector {
     private fun extractModuleNames(buf: ByteArray, readBytes: Int): List<String> {
         if (readBytes <= 0) return emptyList()
         val text = String(buf, 0, readBytes, StandardCharsets.ISO_8859_1)
-        return MODULE_REGEX.findAll(text)
-            .map { it.value }
-            .distinct()
-            .take(36)
-            .toList()
+        return MODULE_REGEX.findAll(text).map { it.value }.distinct().take(36).toList()
     }
 
     private fun computeCrc32Hex(buf: ByteArray, len: Int): String {
@@ -158,6 +142,12 @@ object Ps4ElfInspector {
         val crc = CRC32()
         crc.update(buf, 0, len)
         return String.format(Locale.US, "%08X", crc.value)
+    }
+
+    private fun findChildIgnoreCase(dir: File, targetName: String): File? {
+        val exact = File(dir, targetName)
+        if (exact.exists()) return exact
+        return dir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
     }
 
     private fun parseBytes(
@@ -173,37 +163,15 @@ object Ps4ElfInspector {
         val crcHex = computeCrc32Hex(sample, readBytes.coerceAtMost(65536))
         if (readBytes < 4) {
             return Ps4BinaryInfo(
-                name = name,
-                filePath = filePath,
-                iconPath = iconPath,
-                sizeBytes = sizeBytes,
-                headerCrc32Hex = crcHex,
-                format = "Empty/Short",
-                magicHex = "0x00000000",
-                elfType = "-",
-                elfMachine = "-",
-                entryPointHex = "-",
-                programHeaders = 0,
-                selfSegments = 0,
-                dynamicTagsCount = 0,
-                sceNeededModulesCount = 0,
-                loadVaddrMin = 0L,
-                loadVaddrMax = 0L,
-                totalLoadMemBytes = 0L,
-                segments = emptyList(),
-                sfoTitle = sfoTitle,
-                sfoTitleId = sfoTitleId,
-                detectedModules = emptyList()
+                name, filePath, iconPath, sizeBytes, crcHex, "Empty/Short", "0x00000000",
+                "-", "-", "-", 0, 0, 0, 0, 0L, 0L, 0L, emptyList(), sfoTitle, sfoTitleId, emptyList()
             )
         }
 
         val magicBe = ByteBuffer.wrap(sample, 0, 4).order(ByteOrder.BIG_ENDIAN).int
         val magicHex = String.format(Locale.US, "0x%08X", magicBe)
-
-        val isSelf = sample[0] == 0x4F.toByte() &&
-            sample[1] == 0x15.toByte() &&
-            sample[2] == 0x3D.toByte() &&
-            sample[3] == 0x1D.toByte()
+        val isSelf = sample[0] == 0x4F.toByte() && sample[1] == 0x15.toByte() &&
+            sample[2] == 0x3D.toByte() && sample[3] == 0x1D.toByte()
         val isRawElf = isElfAt(sample, 0, readBytes)
 
         var selfSegments = 0
@@ -217,8 +185,7 @@ object Ps4ElfInspector {
             }
             elfOffset = findEmbeddedElfOffset(sample, readBytes, selfSegments)
         } else if (isRawElf) {
-            val elfClass = if (readBytes >= 5) sample[4].toInt() else 0
-            formatLabel = when (elfClass) {
+            formatLabel = when (if (readBytes >= 5) sample[4].toInt() else 0) {
                 2 -> "ELF64"
                 1 -> "ELF32"
                 else -> "ELF"
@@ -243,10 +210,8 @@ object Ps4ElfInspector {
         if (elfOffset >= 0 && elfOffset + 64 <= readBytes) {
             val bb = ByteBuffer.wrap(sample, elfOffset, 64).order(ByteOrder.LITTLE_ENDIAN)
             val is64 = sample[elfOffset + 4].toInt() == 2
-            val eTypeVal = bb.getShort(16).toInt() and 0xFFFF
-            val eMachVal = bb.getShort(18).toInt() and 0xFFFF
-            elfType = describeElfType(eTypeVal)
-            elfMachine = describeMachine(eMachVal)
+            elfType = describeElfType(bb.getShort(16).toInt() and 0xFFFF)
+            elfMachine = describeMachine(bb.getShort(18).toInt() and 0xFFFF)
             if (is64) {
                 val entry = bb.getLong(24)
                 val phOff = bb.getLong(32)
@@ -272,14 +237,7 @@ object Ps4ElfInspector {
                         val pMemsz = phBb.getLong(40).coerceAtLeast(0L)
                         val pAlign = phBb.getLong(48).coerceAtLeast(0L)
                         parsedSegments.add(
-                            ElfSegmentInfo(
-                                typeName = describePhType(pType),
-                                flagsStr = formatPhFlags(pFlags),
-                                vaddr = pVaddr,
-                                memSize = pMemsz,
-                                fileSize = pFilesz,
-                                align = pAlign
-                            )
+                            ElfSegmentInfo(describePhType(pType), formatPhFlags(pFlags), pVaddr, pMemsz, pFilesz, pAlign)
                         )
                         if (pType == 1 && pMemsz > 0L) {
                             if (pVaddr < minVa) minVa = pVaddr
@@ -293,7 +251,6 @@ object Ps4ElfInspector {
                     }
                 }
 
-                // Walk Elf64_Dyn table if inside loaded sample (raw ELF64 / decrypted FSELF)
                 if (dynFileOff > 0L && dynFileSize >= 16L) {
                     val startAbs = elfOffset + dynFileOff.toInt()
                     val maxEntries = (dynFileSize / 16L).coerceAtMost(256L).toInt()
@@ -301,48 +258,25 @@ object Ps4ElfInspector {
                         for (i in 0 until maxEntries) {
                             val pos = startAbs + i * 16
                             if (pos + 16 > readBytes) break
-                            val dBb = ByteBuffer.wrap(sample, pos, 16).order(ByteOrder.LITTLE_ENDIAN)
-                            val dTag = dBb.getLong(0)
-                            if (dTag == 0L) break // DT_NULL
+                            val dTag = ByteBuffer.wrap(sample, pos, 16).order(ByteOrder.LITTLE_ENDIAN).getLong(0)
+                            if (dTag == 0L) break
                             dynTagCount++
-                            if (dTag == 1L || dTag == 0x6100000FL) { // DT_NEEDED or DT_SCE_NEEDED_MODULE
-                                sceNeededCount++
-                            }
+                            if (dTag == 1L || dTag == 0x6100000FL) sceNeededCount++
                         }
                     }
                 }
             } else {
-                val entry = bb.getInt(24).toLong() and 0xFFFFFFFFL
-                entryHex = String.format(Locale.US, "0x%X", entry)
+                entryHex = String.format(Locale.US, "0x%X", bb.getInt(24).toLong() and 0xFFFFFFFFL)
                 phNum = bb.getShort(44).toInt() and 0xFFFF
             }
         }
 
         if (minVa == Long.MAX_VALUE) minVa = 0L
-        val modules = extractModuleNames(sample, readBytes)
-
         return Ps4BinaryInfo(
-            name = name,
-            filePath = filePath,
-            iconPath = iconPath,
-            sizeBytes = sizeBytes,
-            headerCrc32Hex = crcHex,
-            format = formatLabel,
-            magicHex = magicHex,
-            elfType = elfType,
-            elfMachine = elfMachine,
-            entryPointHex = entryHex,
-            programHeaders = phNum,
-            selfSegments = selfSegments,
-            dynamicTagsCount = dynTagCount,
-            sceNeededModulesCount = sceNeededCount,
-            loadVaddrMin = minVa,
-            loadVaddrMax = maxVa,
-            totalLoadMemBytes = totalLoadMem,
-            segments = parsedSegments,
-            sfoTitle = sfoTitle,
-            sfoTitleId = sfoTitleId,
-            detectedModules = modules
+            name, filePath, iconPath, sizeBytes, crcHex, formatLabel, magicHex,
+            elfType, elfMachine, entryHex, phNum, selfSegments, dynTagCount, sceNeededCount,
+            minVa, maxVa, totalLoadMem, parsedSegments, sfoTitle, sfoTitleId,
+            extractModuleNames(sample, readBytes)
         )
     }
 
@@ -403,32 +337,40 @@ object Ps4ElfInspector {
             }
         } catch (_: Exception) {
         }
-
         return parseBytes(displayName, null, null, size, sample, read, null, null)
+    }
+
+    private fun inspectUnpackedGameDir(dir: File): Ps4BinaryInfo? {
+        if (!dir.exists() || !dir.isDirectory) return null
+        val eboot = findChildIgnoreCase(dir, "eboot.bin")
+        if (eboot == null || !eboot.isFile) return null
+        val sceSysDir = findChildIgnoreCase(dir, "sce_sys")
+        val sfoFile = if (sceSysDir != null && sceSysDir.isDirectory) {
+            findChildIgnoreCase(sceSysDir, "param.sfo")
+        } else {
+            findChildIgnoreCase(dir, "param.sfo")
+        }
+        val iconFile = if (sceSysDir != null && sceSysDir.isDirectory) {
+            findChildIgnoreCase(sceSysDir, "icon0.png")
+        } else {
+            findChildIgnoreCase(dir, "icon0.png")
+        }
+        val iconPath = if (iconFile != null && iconFile.isFile) iconFile.absolutePath else null
+        val sfo = if (sfoFile != null && sfoFile.isFile && sfoFile.length() in 20L..(1024L * 1024L)) {
+            try { ParamSfoParser.parse(sfoFile.readBytes()) } catch (_: Exception) { null }
+        } else null
+        return inspectFile(eboot, sfo?.title, sfo?.titleId, iconPath)
+            .copy(name = "${dir.name}/${eboot.name}")
     }
 
     fun scanUnpackedGames(gamesRoot: File): List<Ps4BinaryInfo> {
         if (!gamesRoot.exists() || !gamesRoot.isDirectory) return emptyList()
         val found = mutableListOf<Ps4BinaryInfo>()
-        val folders = gamesRoot.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        inspectUnpackedGameDir(gamesRoot)?.let { found.add(it) }
+        val folders = gamesRoot.listFiles()?.filter { it.isDirectory } ?: emptyList()
         for (dir in folders) {
-            val eboot = File(dir, "eboot.bin")
-            if (!eboot.exists() || !eboot.isFile) continue
-            val sfoFile = File(dir, "sce_sys/param.sfo")
-            val iconFile = File(dir, "sce_sys/icon0.png")
-            val iconPath = if (iconFile.exists() && iconFile.isFile) iconFile.absolutePath else null
-            val sfo = if (sfoFile.exists() && sfoFile.isFile && sfoFile.length() in 20L..(1024L * 1024L)) {
-                try {
-                    ParamSfoParser.parse(sfoFile.readBytes())
-                } catch (_: Exception) {
-                    null
-                }
-            } else {
-                null
-            }
-            val info = inspectFile(eboot, sfo?.title, sfo?.titleId, iconPath)
-            found.add(info.copy(name = "${dir.name}/eboot.bin"))
+            inspectUnpackedGameDir(dir)?.let { found.add(it) }
         }
-        return found.sortedBy { it.name.lowercase() }
+        return found.distinctBy { it.filePath ?: it.name }.sortedBy { it.name.lowercase() }
     }
 }

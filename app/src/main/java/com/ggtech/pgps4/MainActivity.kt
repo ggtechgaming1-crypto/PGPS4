@@ -1,6 +1,7 @@
 package com.ggtech.pgps4
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -141,7 +142,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     inspectedBinState.value = info
                     matchedNidsState.value = emptyList()
-                    elfLoaderResultState.value = "Inspect URI mode (copy to /sdcard/PGPS4/games for mmap + NID scan)"
+                    elfLoaderResultState.value = "Inspect URI mode (select game folder via Folder for mmap + NID scan)"
                     Toast.makeText(
                         this,
                         "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs)",
@@ -162,7 +163,12 @@ class MainActivity : ComponentActivity() {
             } catch (_: Exception) {
             }
             selectedTreeUri = treeUri
-            selectedFolderLabelState.value = treeUri.lastPathSegment ?: "Selected Game Folder"
+            val label = resolveTreeUriToFile(treeUri)?.absolutePath ?: (treeUri.lastPathSegment ?: "Selected Game Folder")
+            selectedFolderLabelState.value = label
+            getSharedPreferences("pgps4_prefs", Context.MODE_PRIVATE).edit()
+                .putString("selected_tree_uri", treeUri.toString())
+                .putString("selected_folder_label", label)
+                .apply()
             scanAndRefreshPkgs()
         }
     }
@@ -205,6 +211,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("pgps4_prefs", Context.MODE_PRIVATE)
+        prefs.getString("selected_tree_uri", null)?.let { saved ->
+            try {
+                selectedTreeUri = Uri.parse(saved)
+            } catch (_: Exception) {
+            }
+        }
+        prefs.getString("selected_folder_label", null)?.let { savedLabel ->
+            selectedFolderLabelState.value = savedLabel
+        }
+
         refreshHardwareInfo()
         refreshPermissionAndFiles()
         if (!hasPermissionState.value && !autoRequestedOnce) {
@@ -324,6 +341,27 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun resolveTreeUriToFile(treeUri: Uri?): File? {
+        if (treeUri == null) return null
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val colonIdx = docId.indexOf(':')
+            if (colonIdx < 0) return null
+            val volume = docId.substring(0, colonIdx)
+            val relPath = docId.substring(colonIdx + 1).trimStart('/')
+            val candidate = if (volume.equals("primary", ignoreCase = true)) {
+                if (relPath.isEmpty()) Environment.getExternalStorageDirectory()
+                else File(Environment.getExternalStorageDirectory(), relPath)
+            } else {
+                if (relPath.isEmpty()) File("/storage/$volume")
+                else File("/storage/$volume/$relPath")
+            }
+            if (candidate.exists() && candidate.isDirectory) candidate else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun syncControllerToNative(state: DualShockState) {
         controllerState.value = state
         val mask = state.pressedButtons.fold(0) { acc, b -> acc or DualShockInputMapper.orbisMaskForButton(b) }
@@ -379,9 +417,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Surface ready nahi hai", Toast.LENGTH_SHORT).show()
             return
         }
-        if (vulkanLoopRunningState.value) {
-            stopVulkanRenderLoop()
-        }
+        if (vulkanLoopRunningState.value) stopVulkanRenderLoop()
         vkTriangleResultState.value = "Building SPIR-V VkGraphicsPipeline..."
         Thread {
             val res = NativeRuntimeBridge.runVulkanGraphicsTriangleTest(surf)
@@ -463,31 +499,11 @@ class MainActivity : ComponentActivity() {
                 val vkNow = NativeRuntimeBridge.inspectVulkan()
                 val ps4VkNow = NativeRuntimeBridge.inspectVulkanPs4Compat()
                 val audioNow = NativeRuntimeBridge.testAudioOut(playTone = false)
-                val spirvNow = if (spirvComputeResultState.value.startsWith("SPIRV-Compute:OK")) {
-                    spirvComputeResultState.value
-                } else {
-                    NativeRuntimeBridge.runVulkanComputeTest()
-                }
-                val trapNow = if (fastmemResultState.value.startsWith("FastmemTrap:OK")) {
-                    fastmemResultState.value
-                } else {
-                    NativeRuntimeBridge.testFastmemTrap()
-                }
-                val hleNow = if (hleKernelResultState.value.startsWith("HLE-Kernel:OK")) {
-                    hleKernelResultState.value
-                } else {
-                    NativeRuntimeBridge.runHleKernelTest()
-                }
-                val pm4Now = if (gnmPm4ResultState.value.startsWith("GNM-PM4:OK")) {
-                    gnmPm4ResultState.value
-                } else {
-                    NativeRuntimeBridge.runGnmPm4DecoderTest()
-                }
-                val gcnNow = if (gcnDecoderResultState.value.startsWith("GCN-ISA:OK")) {
-                    gcnDecoderResultState.value
-                } else {
-                    NativeRuntimeBridge.runGcnShaderDecoderTest()
-                }
+                val spirvNow = if (spirvComputeResultState.value.startsWith("SPIRV-Compute:OK")) spirvComputeResultState.value else NativeRuntimeBridge.runVulkanComputeTest()
+                val trapNow = if (fastmemResultState.value.startsWith("FastmemTrap:OK")) fastmemResultState.value else NativeRuntimeBridge.testFastmemTrap()
+                val hleNow = if (hleKernelResultState.value.startsWith("HLE-Kernel:OK")) hleKernelResultState.value else NativeRuntimeBridge.runHleKernelTest()
+                val pm4Now = if (gnmPm4ResultState.value.startsWith("GNM-PM4:OK")) gnmPm4ResultState.value else NativeRuntimeBridge.runGnmPm4DecoderTest()
+                val gcnNow = if (gcnDecoderResultState.value.startsWith("GCN-ISA:OK")) gcnDecoderResultState.value else NativeRuntimeBridge.runGcnShaderDecoderTest()
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val report = Ps4LaunchPreflight.buildReport(
                     stateNow, vfsNow, sysNow,
@@ -523,7 +539,7 @@ class MainActivity : ComponentActivity() {
 
     private fun runGuestElfDryRun() {
         val path = inspectedBinState.value?.filePath ?: run {
-            Toast.makeText(this, "Select an unpacked /sdcard/PGPS4/games/.../eboot.bin first", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Select a game eboot.bin first", Toast.LENGTH_LONG).show()
             return
         }
         elfLoaderResultState.value = "Mapping ELF64 segments in native arena..."
@@ -618,7 +634,7 @@ class MainActivity : ComponentActivity() {
 
     private fun extractSelectedPkgMetadata() {
         val path = selectedPkgState.value?.filePath ?: run {
-            Toast.makeText(this, "Import PKG to /sdcard/PGPS4/pkg first to extract metadata", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Import PKG or select local folder first to extract metadata", Toast.LENGTH_LONG).show()
             return
         }
         if (!hasStoragePermission()) {
@@ -826,10 +842,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun inspectDefaultPkgFiles(): List<PkgInfo> {
-        val dir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
-        if (!dir.exists()) return emptyList()
-        return dir.listFiles()?.filter { it.isFile }?.map { PkgInspector.inspectFile(it) } ?: emptyList()
+    private fun inspectPkgFilesInDir(dir: File?): List<PkgInfo> {
+        if (dir == null || !dir.exists() || !dir.isDirectory) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".pkg", ignoreCase = true) }
+            ?.map { PkgInspector.inspectFile(it) }
+            ?: emptyList()
     }
 
     private fun inspectSelectedTreePkgFiles(treeUri: Uri?): List<PkgInfo> {
@@ -865,17 +883,45 @@ class MainActivity : ComponentActivity() {
         val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
         runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
         vfsState.value = Ps4VfsManager.ensureAndInspect(rootDir)
-        val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
-            .distinctBy { it.name }
-            .sortedBy { it.name.lowercase() }
-        pkgItemsState.value = combined
-        val currentSelectedName = selectedPkgState.value?.name
-        selectedPkgState.value = if (currentSelectedName != null) {
-            combined.find { it.name == currentSelectedName } ?: combined.firstOrNull()
-        } else {
-            combined.firstOrNull()
+
+        val selectedDir = resolveTreeUriToFile(selectedTreeUri)
+        val defaultPkgs = File(rootDir, "pkg").let { d ->
+            if (d.exists()) d.listFiles()?.filter { it.isFile }?.map { PkgInspector.inspectFile(it) } ?: emptyList() else emptyList()
         }
-        unpackedGamesState.value = Ps4ElfInspector.scanUnpackedGames(File(rootDir, "games"))
+        val folderPkgs = if (selectedDir != null) {
+            inspectPkgFilesInDir(selectedDir)
+        } else {
+            inspectSelectedTreePkgFiles(selectedTreeUri)
+        }
+        val combinedPkgs = (defaultPkgs + folderPkgs)
+            .distinctBy { it.filePath ?: it.name }
+            .sortedBy { it.name.lowercase() }
+        pkgItemsState.value = combinedPkgs
+        val currentPkgKey = selectedPkgState.value?.filePath ?: selectedPkgState.value?.name
+        selectedPkgState.value = if (currentPkgKey != null) {
+            combinedPkgs.find { (it.filePath ?: it.name) == currentPkgKey } ?: combinedPkgs.firstOrNull()
+        } else {
+            combinedPkgs.firstOrNull()
+        }
+
+        val defaultUnpacked = Ps4ElfInspector.scanUnpackedGames(File(rootDir, "games"))
+        val folderUnpacked = if (selectedDir != null) Ps4ElfInspector.scanUnpackedGames(selectedDir) else emptyList()
+        val combinedUnpacked = (defaultUnpacked + folderUnpacked)
+            .distinctBy { it.filePath ?: it.name }
+            .sortedBy { it.name.lowercase() }
+        unpackedGamesState.value = combinedUnpacked
+
+        val currentBinPath = inspectedBinState.value?.filePath
+        val nextBin = when {
+            currentBinPath != null -> combinedUnpacked.find { it.filePath == currentBinPath } ?: combinedUnpacked.firstOrNull()
+            inspectedBinState.value != null -> inspectedBinState.value
+            else -> combinedUnpacked.firstOrNull()
+        }
+        if (nextBin != null && nextBin.filePath != currentBinPath) {
+            inspectedBinState.value = nextBin
+            elfLoaderResultState.value = "Ready for Guest Loader dry-run"
+            scanSelectedBinaryNids(nextBin)
+        }
     }
 
     private fun requestStoragePermission() {
@@ -1254,7 +1300,7 @@ private fun Pgps4HomeScreen(
                 }
 
                 else -> {
-                    Text(text = "PKG Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
+                    Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
                     if (selectedPkg != null) {
                         val iconPath = findExtractedIconPath(selectedPkg)
                         val titleLine = selectedPkg.sfoTitle ?: selectedPkg.detectedTitleId ?: "No Title/CUSA"
@@ -1366,7 +1412,7 @@ private fun Pgps4HomeScreen(
 
                         else -> {
                             if (pkgItems.isEmpty() && unpackedGames.isEmpty()) {
-                                Text(text = "Koi PKG ya /sdcard/PGPS4/games/<title>/eboot.bin nahi mila.")
+                                Text(text = "Koi PKG ya unpacked eboot.bin nahi mila. Folder se /sdcard/games ya CUSA folder choose karo.")
                             } else {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(unpackedGames) { bin ->
