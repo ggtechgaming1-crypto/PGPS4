@@ -54,6 +54,11 @@ object NativeRuntimeBridge {
         return try { nativeRunVulkanGraphicsTriangleTest(surface) } catch (t: Throwable) { "VkTri:Err(${t.javaClass.simpleName})" }
     }
 
+    fun loadFselfFull(path: String): String {
+        if (!loaded) return "FSELF-Loader:NativeNotLoaded"
+        return try { nativeLoadFselfFull(path) } catch (t: Throwable) { "FSELF-Loader:Err(${t.javaClass.simpleName})" }
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try { nativeCheckExecutable(path) } catch (t: Throwable) { "Native:Err(${t.javaClass.simpleName})" }
@@ -127,6 +132,7 @@ object NativeRuntimeBridge {
     private external fun nativeRunGnmPm4DecoderTest(): String
     private external fun nativeRunGcnShaderDecoderTest(): String
     private external fun nativeRunVulkanGraphicsTriangleTest(surface: Surface): String
+    private external fun nativeLoadFselfFull(path: String): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String

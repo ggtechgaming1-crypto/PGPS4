@@ -542,9 +542,9 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Select a game eboot.bin first", Toast.LENGTH_LONG).show()
             return
         }
-        elfLoaderResultState.value = "Mapping ELF64 segments in native arena..."
+        elfLoaderResultState.value = "Loading FSELF PT_LOAD + DT_SCE_*..."
         Thread {
-            val res = NativeRuntimeBridge.mapGuestElfDryRun(path)
+            val res = NativeRuntimeBridge.loadFselfFull(path)
             runOnUiThread {
                 elfLoaderResultState.value = res
                 Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
@@ -1353,7 +1353,7 @@ private fun Pgps4HomeScreen(
                             Text(if (gamesSubView == "nids") "Hide NIDs" else "Orbis NIDs")
                         }
                         if (inspectedBin != null && inspectedBin.filePath != null) {
-                            Button(onClick = onRunGuestLoaderDryRun) { Text("Map ELF Dry-Run") }
+                            Button(onClick = onRunGuestLoaderDryRun) { Text("Load FSELF") }
                         }
                         if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
                             Button(onClick = { gamesSubView = if (gamesSubView == "segs") "list" else "segs" }) {

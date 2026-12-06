@@ -7,6 +7,7 @@ add_library(
     pgps4_native.cpp
     pgps4_hle_core.cpp
     pgps4_gpu_shader.cpp
+    pgps4_fself_loader.cpp
 )
 
 find_library(
@@ -19,4 +20,5 @@ target_link_libraries(
     ${log-lib}
     android
     dl
+    z
 )
