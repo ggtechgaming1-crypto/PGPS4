@@ -28,6 +28,9 @@ using HleThunkCallback = uint64_t (*)(uint64_t trapAddr, FexThunkFrame* frame);
 
 class FexJitBridge {
 public:
+    FexJitBridge() = default;
+    ~FexJitBridge();
+
     bool initialize(const FexGuestContext& ctx, HleThunkCallback cb);
     bool isAvailable() const;
     const char* statusString() const;
@@ -36,6 +39,7 @@ public:
 private:
     FexGuestContext guestCtx_{};
     HleThunkCallback thunkCb_ = nullptr;
+    void* fexContextHandle_ = nullptr;
     bool initialized_ = false;
 };
 
