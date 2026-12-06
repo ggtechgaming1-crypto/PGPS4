@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
     private var runtimeState = mutableStateOf<FexRuntimeState?>(null)
     private var nativeInfoState = mutableStateOf("Native:Pending")
+    private var vulkanInfoState = mutableStateOf("Vulkan:Pending")
     private var selectedTreeUri: Uri? = null
 
     private val pkgPickerLauncher = registerForActivityResult(
@@ -86,7 +90,7 @@ class MainActivity : ComponentActivity() {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 val res = FexRuntimeManager.installFexBinary(contentResolver, uri, rootDir)
                 runOnUiThread {
-                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                     res.fold(
                         onSuccess = {
                             Toast.makeText(this, "Installed FEXLoader binary", Toast.LENGTH_SHORT).show()
@@ -108,7 +112,7 @@ class MainActivity : ComponentActivity() {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 val res = FexRuntimeManager.copyTreeToRootfs(contentResolver, treeUri, rootDir)
                 runOnUiThread {
-                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                     res.fold(
                         onSuccess = { count ->
                             Toast.makeText(this, "Copied $count RootFS files", Toast.LENGTH_SHORT).show()
@@ -124,7 +128,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
+        refreshHardwareInfo()
         refreshPermissionAndFiles()
         if (!hasPermissionState.value && !autoRequestedOnce) {
             autoRequestedOnce = true
@@ -143,20 +147,26 @@ class MainActivity : ComponentActivity() {
                         folderLabel = selectedFolderLabelState.value,
                         runtimeState = runtimeState.value,
                         nativeInfo = nativeInfoState.value,
+                        vulkanInfo = vulkanInfoState.value,
                         pkgItems = pkgItemsState.value,
                         selectedPkg = selectedPkgState.value,
                         onSelectPkg = { pkg -> selectedPkgState.value = pkg },
+                        onExtractPkgMeta = { extractSelectedPkgMetadata() },
                         onDeleteSelectedPkg = { deleteSelectedPkgFile() },
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
+                        onStageInternalClick = { stageFexInternal() },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
                         onClearRootfsClick = { clearRootfsFolder() },
                         onSyncConfigClick = { syncFexConfig() },
-                        onProbeFexClick = { flag, extra -> runFexDiagnosticProbe(flag, extra) },
+                        onProbeFexClick = { flag, extra, internal -> runFexDiagnosticProbe(flag, extra, internal) },
                         onSnapshotClick = { writeDiagnosticSnapshot() },
                         onClearLogsClick = { clearProbeLogs() },
-                        onRefreshPkgs = { scanAndRefreshPkgs() }
+                        onRefreshAll = {
+                            refreshHardwareInfo()
+                            scanAndRefreshPkgs()
+                        }
                     )
                 }
             }
@@ -165,7 +175,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
+        refreshHardwareInfo()
         refreshPermissionAndFiles()
     }
 
@@ -180,6 +190,61 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshHardwareInfo() {
+        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
+        vulkanInfoState.value = NativeRuntimeBridge.inspectVulkan()
+    }
+
+    private fun extractSelectedPkgMetadata() {
+        val current = selectedPkgState.value ?: return
+        val path = current.filePath
+        if (path == null) {
+            Toast.makeText(this, "Import PKG to /sdcard/PGPS4/pkg first to extract metadata", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            val extractRoot = File(Environment.getExternalStorageDirectory(), "PGPS4/extracted")
+            val res = PkgInspector.extractUnencryptedEntries(File(path), extractRoot)
+            runOnUiThread {
+                res.fold(
+                    onSuccess = { (outDir, count) ->
+                        Toast.makeText(this, "Extracted $count meta files to ${outDir.name}", Toast.LENGTH_LONG).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(this, "Extract failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun stageFexInternal() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+            val res = FexRuntimeManager.stageFexBinaryToInternal(rootDir, filesDir)
+            val updated = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
+            runOnUiThread {
+                runtimeState.value = updated
+                res.fold(
+                    onSuccess = { dst ->
+                        Toast.makeText(this, "Staged to internal: ${dst.name}", Toast.LENGTH_SHORT).show()
+                    },
+                    onFailure = { err ->
+                        Toast.makeText(this, "Stage failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        }.start()
+    }
+
     private fun clearRootfsFolder() {
         if (!hasStoragePermission()) {
             requestStoragePermission()
@@ -189,7 +254,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 val removed = FexRuntimeManager.clearRootfsContents(rootDir)
-                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 runOnUiThread {
                     runtimeState.value = updated
                     Toast.makeText(this, "Cleared $removed RootFS entries", Toast.LENGTH_SHORT).show()
@@ -233,17 +298,20 @@ class MainActivity : ComponentActivity() {
         Thread {
             try {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-                val currentState = FexRuntimeManager.ensureAndInspect(rootDir)
+                val currentState = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 val currentNative = NativeRuntimeBridge.inspectSystem()
+                val currentVulkan = NativeRuntimeBridge.inspectVulkan()
                 val msg = FexRuntimeManager.appendDiagnosticSnapshot(
                     rootDir,
                     currentState,
                     currentNative,
+                    currentVulkan,
                     selectedPkgState.value
                 )
-                val refreshed = FexRuntimeManager.ensureAndInspect(rootDir)
+                val refreshed = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 runOnUiThread {
                     nativeInfoState.value = currentNative
+                    vulkanInfoState.value = currentVulkan
                     runtimeState.value = refreshed
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -264,7 +332,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 FexRuntimeManager.clearProbeLog(rootDir)
-                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 runOnUiThread {
                     runtimeState.value = updated
                     Toast.makeText(this, "Cleared probe.log & fex_stderr.log", Toast.LENGTH_SHORT).show()
@@ -286,7 +354,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 val threads = FexRuntimeManager.writeSyncedConfig(rootDir)
-                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 runOnUiThread {
                     runtimeState.value = updated
                     Toast.makeText(this, "Synced fex_default.json (threads=$threads)", Toast.LENGTH_SHORT).show()
@@ -299,18 +367,18 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    private fun runFexDiagnosticProbe(argFlag: String?, extraArg: String? = null) {
+    private fun runFexDiagnosticProbe(argFlag: String?, extraArg: String? = null, useInternal: Boolean = false) {
         if (!hasStoragePermission()) {
             requestStoragePermission()
             return
         }
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-            val summary = FexRuntimeManager.runFexProbe(rootDir, argFlag, extraArg)
+            val summary = FexRuntimeManager.runFexProbe(rootDir, filesDir, argFlag, extraArg, useInternal)
             val nativeNow = NativeRuntimeBridge.inspectSystem()
             runOnUiThread {
                 nativeInfoState.value = nativeNow
-                runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
             }
         }.start()
@@ -337,7 +405,7 @@ class MainActivity : ComponentActivity() {
         hasPermissionState.value = granted
         if (granted) {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-            runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+            runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
             scanAndRefreshPkgs()
         } else {
             pkgItemsState.value = emptyList()
@@ -394,8 +462,7 @@ class MainActivity : ComponentActivity() {
 
     private fun scanAndRefreshPkgs() {
         val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
-        runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+        runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
         val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
             .distinctBy { it.name }
             .sortedBy { it.name.lowercase() }
@@ -499,24 +566,28 @@ private fun Pgps4HomeScreen(
     folderLabel: String,
     runtimeState: FexRuntimeState?,
     nativeInfo: String,
+    vulkanInfo: String,
     pkgItems: List<PkgInfo>,
     selectedPkg: PkgInfo?,
     onSelectPkg: (PkgInfo) -> Unit,
+    onExtractPkgMeta: () -> Unit,
     onDeleteSelectedPkg: () -> Unit,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
+    onStageInternalClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
     onClearRootfsClick: () -> Unit,
     onSyncConfigClick: () -> Unit,
-    onProbeFexClick: (String?, String?) -> Unit,
+    onProbeFexClick: (String?, String?, Boolean) -> Unit,
     onSnapshotClick: () -> Unit,
     onClearLogsClick: () -> Unit,
-    onRefreshPkgs: () -> Unit
+    onRefreshAll: () -> Unit
 ) {
     var activeSection by remember { mutableStateOf("games") }
     var showConfigJson by remember { mutableStateOf(false) }
     var showStderrLog by remember { mutableStateOf(false) }
+    var showPkgEntries by remember { mutableStateOf(false) }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -524,184 +595,207 @@ private fun Pgps4HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
-            Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
-            Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
+            Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineSmall)
+            Text(text = runtimeState?.statusLine() ?: "Checking runtime...", style = MaterialTheme.typography.bodySmall)
             Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Button(onClick = { activeSection = "games" }) {
                     Text("Games (${pkgItems.size})")
                 }
                 Button(onClick = { activeSection = "fex" }) {
-                    Text("ARM64+FEX")
+                    Text("FEX")
+                }
+                Button(onClick = { activeSection = "gpu" }) {
+                    Text("GPU/Sys")
                 }
                 Button(onClick = { activeSection = "logs" }) {
-                    Text("Native & Logs")
+                    Text("Logs")
                 }
             }
 
             when (activeSection) {
                 "fex" -> {
-                    Text(text = "FEX Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        text = "Readiness: ${runtimeState?.readinessDetail() ?: "N/A"}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        text = "Interpreter: ${runtimeState?.fexInterpreterHint ?: "N/A"}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        text = "Exec Check: ${runtimeState?.nativeExecCheck ?: "N/A"}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    val subdirs = runtimeState?.rootfsSubdirsPresent ?: emptyList()
-                    Text(
-                        text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None detected" else subdirs.joinToString(", ")}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    val keyPaths = runtimeState?.rootfsKeyPathsPresent ?: emptyList()
-                    Text(
-                        text = "RootFS Key Paths: ${if (keyPaths.isEmpty()) "None detected" else keyPaths.joinToString(", ")}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (selectedPkg != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(text = "FEX Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Readiness: ${runtimeState?.readinessDetail() ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Interpreter: ${runtimeState?.fexInterpreterHint ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "SDCard Exec: ${runtimeState?.nativeExecCheck ?: "N/A"} | ${runtimeState?.sdcardNoExecInfo ?: ""}", style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Internal Exec: ${runtimeState?.internalExecCheck ?: "N/A"} | ${runtimeState?.internalNoExecInfo ?: ""}", style = MaterialTheme.typography.bodySmall)
+
+                        val subdirs = runtimeState?.rootfsSubdirsPresent ?: emptyList()
                         Text(
-                            text = "Target PKG: ${selectedPkg.name}",
+                            text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None" else subdirs.joinToString(", ")}",
                             style = MaterialTheme.typography.bodySmall
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onPickFexBinClick) {
-                            Text("Load FEXLoader")
-                        }
-                        Button(onClick = onPickRootfsClick) {
-                            Text("Load RootFS")
-                        }
-                        Button(onClick = onClearRootfsClick) {
-                            Text("Clear RootFS")
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onSyncConfigClick) {
-                            Text("Sync Config")
-                        }
-                        Button(onClick = { showConfigJson = !showConfigJson }) {
-                            Text(if (showConfigJson) "Hide Cfg" else "View Cfg")
-                        }
-                        Button(onClick = { onProbeFexClick("--version", null) }) {
-                            Text("Probe --ver")
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onProbeFexClick("--help", null) }) {
-                            Text("Probe --help")
-                        }
-                        Button(onClick = { onProbeFexClick(null, null) }) {
-                            Text("Run Bare")
-                        }
-                        Button(
-                            onClick = {
-                                onProbeFexClick("--rootfs", "/sdcard/PGPS4/runtime/fex/rootfs")
-                            }
-                        ) {
-                            Text("Probe RootFS")
-                        }
-                    }
-                    if (selectedPkg != null) {
+                        val keyPaths = runtimeState?.rootfsKeyPathsPresent ?: emptyList()
+                        Text(
+                            text = "RootFS Key Paths: ${if (keyPaths.isEmpty()) "None" else keyPaths.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    val cleanTarget = selectedPkg.name.removePrefix("[Folder] ")
-                                    onProbeFexClick("--rootfs", "/sdcard/PGPS4/pkg/$cleanTarget")
-                                }
-                            ) {
-                                Text("Probe Target")
+                            Button(onClick = onPickFexBinClick) { Text("Load FEX") }
+                            Button(onClick = onStageInternalClick) { Text("Stage Internal") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onPickRootfsClick) { Text("Load RootFS") }
+                            Button(onClick = onClearRootfsClick) { Text("Clear RootFS") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onSyncConfigClick) { Text("Sync Cfg") }
+                            Button(onClick = { showConfigJson = !showConfigJson }) {
+                                Text(if (showConfigJson) "Hide Cfg" else "View Cfg")
                             }
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onProbeFexClick("--version", null, false) }) { Text("SD --ver") }
+                            Button(onClick = { onProbeFexClick("--version", null, true) }) { Text("Int --ver") }
+                            Button(onClick = { onProbeFexClick("--help", null, true) }) { Text("Int --help") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { onProbeFexClick(null, null, true) }) { Text("Int Bare") }
+                            Button(onClick = { onProbeFexClick("--rootfs", "/sdcard/PGPS4/runtime/fex/rootfs", true) }) {
+                                Text("Int RootFS")
+                            }
+                        }
+                        if (showConfigJson) {
+                            Text(
+                                text = runtimeState?.fexConfigContent ?: "Config unavailable",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
-                    if (showConfigJson) {
+                }
+
+                "gpu" -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(text = "Vulkan GPU Capabilities", style = MaterialTheme.typography.titleMedium)
+                        Text(text = vulkanInfo, style = MaterialTheme.typography.bodySmall)
+                        Text(text = "Native OS & Memory", style = MaterialTheme.typography.titleMedium)
+                        Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
                         Text(
-                            text = runtimeState?.fexConfigContent ?: "Config unavailable",
+                            text = "ABIs: ${runtimeState?.supportedAbis?.joinToString(", ") ?: "N/A"}",
                             style = MaterialTheme.typography.bodySmall
                         )
+                        Button(onClick = onRefreshAll) {
+                            Text("Re-Probe Hardware")
+                        }
                     }
                 }
 
                 "logs" -> {
-                    Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onSnapshotClick) {
-                            Text("Snapshot")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onSnapshotClick) { Text("Snapshot") }
+                            Button(onClick = { showStderrLog = !showStderrLog }) {
+                                Text(if (showStderrLog) "Probe Log" else "FEX_LOG")
+                            }
+                            Button(onClick = onClearLogsClick) { Text("Clear") }
                         }
-                        Button(onClick = { showStderrLog = !showStderrLog }) {
-                            Text(if (showStderrLog) "Probe Log" else "FEX_LOG")
-                        }
-                        Button(onClick = onClearLogsClick) {
-                            Text("Clear Logs")
-                        }
+                        Text(
+                            text = if (showStderrLog) {
+                                runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
+                            } else {
+                                runtimeState?.fullProbeLog ?: "No log available"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
-                    Text(
-                        text = if (showStderrLog) {
-                            runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
-                        } else {
-                            runtimeState?.fullProbeLog ?: "No log available"
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
                 }
 
                 else -> {
                     Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
                     if (selectedPkg != null) {
-                        val titlePart = selectedPkg.detectedTitleId ?: "No CUSA ID in header"
+                        val titleLine = selectedPkg.sfoTitle ?: selectedPkg.detectedTitleId ?: "No Title/CUSA"
+                        val verPart = listOfNotNull(
+                            selectedPkg.sfoAppVer?.let { "v$it" },
+                            selectedPkg.sfoCategory,
+                            selectedPkg.sfoSystemVer?.let { "fw:$it" }
+                        ).joinToString(" | ")
                         val boundsTag = if (selectedPkg.tableOffsetInBounds) "off:OK" else "off:OOB"
                         val stateTag = when {
                             selectedPkg.sizeBytes <= 0L -> "Empty(0B)"
                             selectedPkg.isTruncatedHeader -> "Truncated(<4B)"
-                            selectedPkg.isCntPkg -> "Valid CNT ($boundsTag)"
+                            selectedPkg.isCntPkg -> "CNT ($boundsTag, ${selectedPkg.parsedEntries.size} tbl)"
                             else -> "Non-CNT"
                         }
                         Text(
-                            text = "Selected [$stateTag]: ${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, $titlePart)",
+                            text = "Selected [$stateTag]: $titleLine (${selectedPkg.formattedSize()})",
                             style = MaterialTheme.typography.bodySmall
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onImportPkgClick) {
-                            Text("Import PKG")
-                        }
-                        Button(onClick = onSelectFolderClick) {
-                            Text("Game Folder")
-                        }
-                        Button(onClick = onRefreshPkgs) {
-                            Text("Refresh")
-                        }
-                    }
-                    if (selectedPkg != null && !selectedPkg.name.startsWith("[Folder] ")) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onDeleteSelectedPkg) {
-                                Text("Delete Selected")
-                            }
+                        if (selectedPkg.contentId != null || verPart.isNotEmpty()) {
+                            Text(
+                                text = listOfNotNull(selectedPkg.contentId, verPart.ifEmpty { null }).joinToString(" • "),
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
 
-                    if (pkgItems.isEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(onClick = onImportPkgClick) { Text("Import PKG") }
+                        Button(onClick = onSelectFolderClick) { Text("Folder") }
+                        Button(onClick = onRefreshAll) { Text("Refresh") }
+                        if (selectedPkg != null && selectedPkg.filePath != null) {
+                            Button(onClick = onExtractPkgMeta) { Text("Extract Meta") }
+                            Button(onClick = { showPkgEntries = !showPkgEntries }) {
+                                Text(if (showPkgEntries) "Hide Table" else "Entries")
+                            }
+                            Button(onClick = onDeleteSelectedPkg) { Text("Delete") }
+                        }
+                    }
+
+                    if (showPkgEntries && selectedPkg != null) {
+                        if (selectedPkg.parsedEntries.isEmpty()) {
+                            Text(text = "Koi parsed CNT entries nahi mili.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                items(selectedPkg.parsedEntries) { entry ->
+                                    Text(
+                                        text = "${entry.idHex()} ${entry.knownName} — off:0x${java.lang.Long.toHexString(entry.offset)} (${entry.size}B)",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    } else if (pkgItems.isEmpty()) {
                         Text(text = "Koi PKG file nahi mili.")
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(pkgItems) { pkg ->
-                                val idPart = pkg.detectedTitleId?.let { " | $it" } ?: ""
+                                val titlePart = pkg.sfoTitle ?: pkg.detectedTitleId
+                                val idPart = titlePart?.let { " | $it" } ?: ""
                                 val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
-                                val boundsTag = if (pkg.tableOffsetInBounds) "in-bounds" else "out-of-range"
+                                val boundsTag = if (pkg.tableOffsetInBounds) "OK" else "OOB"
                                 val headerLabel = when {
-                                    pkg.sizeBytes <= 0L -> "Empty File$idPart"
+                                    pkg.sizeBytes <= 0L -> "Empty$idPart"
                                     pkg.isTruncatedHeader -> "Truncated(<4B)$idPart"
-                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, flg:0x${Integer.toHexString(pkg.headerFlags)}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)} [$boundsTag]$idPart)"
-                                    else -> "Non-CNT (${pkg.magicHex}$idPart)"
+                                    pkg.isCntPkg -> "CNT e:${pkg.entryCount} off:0x${java.lang.Long.toHexString(pkg.tableOffset)}($boundsTag)$idPart"
+                                    else -> "Non-CNT ${pkg.magicHex}$idPart"
                                 }
                                 Text(
                                     text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",

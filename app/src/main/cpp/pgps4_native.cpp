@@ -1,11 +1,18 @@
 #include <jni.h>
 #include <sys/utsname.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
+#include <vector>
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
 
 static const char* checkDevNode(const char* path) {
     int fd = open(path, O_RDONLY);
@@ -47,6 +54,16 @@ static int countProcSelfMaps() {
     }
     std::fclose(fp);
     return lines;
+}
+
+static const char* vkDeviceTypeName(VkPhysicalDeviceType type) {
+    switch (type) {
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return "Integrated";
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return "Discrete";
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return "Virtual";
+        case VK_PHYSICAL_DEVICE_TYPE_CPU: return "CPU";
+        default: return "Other";
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -115,4 +132,150 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeCheckExecutable(JNIEnv* env, job
 
     env->ReleaseStringUTFChars(jPath, path);
     return env->NewStringUTF(buf);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeCheckMountNoExec(JNIEnv* env, jobject /* thiz */, jstring jPath) {
+    if (jPath == nullptr) {
+        return env->NewStringUTF("noexec:null");
+    }
+    const char* path = env->GetStringUTFChars(jPath, nullptr);
+    if (path == nullptr) {
+        return env->NewStringUTF("noexec:oom");
+    }
+
+    struct statvfs st{};
+    char buf[160];
+    if (statvfs(path, &st) != 0) {
+        std::snprintf(buf, sizeof(buf), "statvfs_err(e:%d)", errno);
+    } else {
+#ifdef ST_NOEXEC
+        bool noexec = (st.f_flag & ST_NOEXEC) != 0;
+        std::snprintf(buf, sizeof(buf), "noexec=%d (flags=0x%lx)", noexec ? 1 : 0, static_cast<unsigned long>(st.f_flag));
+#else
+        std::snprintf(buf, sizeof(buf), "noexec=? (flags=0x%lx)", static_cast<unsigned long>(st.f_flag));
+#endif
+    }
+
+    env->ReleaseStringUTFChars(jPath, path);
+    return env->NewStringUTF(buf);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectVulkan(JNIEnv* env, jobject /* thiz */) {
+    void* vkLib = dlopen("libvulkan.so", RTLD_NOW);
+    if (!vkLib) {
+        return env->NewStringUTF("Vulkan:Unavailable (libvulkan.so not found)");
+    }
+
+    auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vkLib, "vkGetInstanceProcAddr"));
+    if (!getProc) {
+        dlclose(vkLib);
+        return env->NewStringUTF("Vulkan:Unavailable (no vkGetInstanceProcAddr)");
+    }
+
+    auto createInst = reinterpret_cast<PFN_vkCreateInstance>(getProc(nullptr, "vkCreateInstance"));
+    if (!createInst) {
+        dlclose(vkLib);
+        return env->NewStringUTF("Vulkan:Unavailable (no vkCreateInstance)");
+    }
+
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "PGPS4";
+    appInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    appInfo.pEngineName = "PGPS4-Native";
+    appInfo.engineVersion = VK_MAKE_VERSION(0, 1, 0);
+    appInfo.apiVersion = VK_API_VERSION_1_1;
+
+    VkInstanceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    createInfo.pApplicationInfo = &appInfo;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    VkResult res = createInst(&createInfo, nullptr, &instance);
+    if (res != VK_SUCCESS) {
+        appInfo.apiVersion = VK_API_VERSION_1_0;
+        res = createInst(&createInfo, nullptr, &instance);
+    }
+    if (res != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        dlclose(vkLib);
+        char errBuf[128];
+        std::snprintf(errBuf, sizeof(errBuf), "Vulkan:CreateInstanceFailed(%d)", static_cast<int>(res));
+        return env->NewStringUTF(errBuf);
+    }
+
+    auto destroyInst = reinterpret_cast<PFN_vkDestroyInstance>(getProc(instance, "vkDestroyInstance"));
+    auto enumDevs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(getProc(instance, "vkEnumeratePhysicalDevices"));
+    auto getProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(getProc(instance, "vkGetPhysicalDeviceProperties"));
+    auto getMemProps = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(getProc(instance, "vkGetPhysicalDeviceMemoryProperties"));
+    auto getQueueProps = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(getProc(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+
+    if (!enumDevs || !getProps || !getMemProps || !getQueueProps) {
+        if (destroyInst) destroyInst(instance, nullptr);
+        dlclose(vkLib);
+        return env->NewStringUTF("Vulkan:MissingDeviceProcs");
+    }
+
+    uint32_t devCount = 0;
+    enumDevs(instance, &devCount, nullptr);
+    if (devCount == 0) {
+        if (destroyInst) destroyInst(instance, nullptr);
+        dlclose(vkLib);
+        return env->NewStringUTF("Vulkan:NoPhysicalDevices");
+    }
+
+    std::vector<VkPhysicalDevice> devs(devCount);
+    enumDevs(instance, &devCount, devs.data());
+
+    VkPhysicalDeviceProperties props{};
+    getProps(devs[0], &props);
+
+    VkPhysicalDeviceMemoryProperties memProps{};
+    getMemProps(devs[0], &memProps);
+    unsigned long long deviceLocalMb = 0ULL;
+    for (uint32_t i = 0; i < memProps.memoryHeapCount; ++i) {
+        if ((memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+            deviceLocalMb += static_cast<unsigned long long>(memProps.memoryHeaps[i].size) / (1024ULL * 1024ULL);
+        }
+    }
+
+    uint32_t qCount = 0;
+    getQueueProps(devs[0], &qCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queues(qCount);
+    if (qCount > 0) {
+        getQueueProps(devs[0], &qCount, queues.data());
+    }
+    bool hasGfx = false;
+    bool hasCompute = false;
+    bool hasTransfer = false;
+    for (uint32_t i = 0; i < qCount; ++i) {
+        if ((queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) hasGfx = true;
+        if ((queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) hasCompute = true;
+        if ((queues[i].queueFlags & VK_QUEUE_TRANSFER_BIT) != 0) hasTransfer = true;
+    }
+
+    char out[768];
+    std::snprintf(
+        out,
+        sizeof(out),
+        "Vulkan:OK | GPU:%s (%s)\nAPI:%u.%u.%u | Vendor:0x%04X | Driver:0x%08X\nDeviceLocalHeap:%lluMB | Queues:%u [G:%d C:%d T:%d] | GPUs:%u",
+        props.deviceName,
+        vkDeviceTypeName(props.deviceType),
+        VK_VERSION_MAJOR(props.apiVersion),
+        VK_VERSION_MINOR(props.apiVersion),
+        VK_VERSION_PATCH(props.apiVersion),
+        props.vendorID,
+        props.driverVersion,
+        deviceLocalMb,
+        qCount,
+        hasGfx ? 1 : 0,
+        hasCompute ? 1 : 0,
+        hasTransfer ? 1 : 0,
+        devCount
+    );
+
+    if (destroyInst) destroyInst(instance, nullptr);
+    dlclose(vkLib);
+    return env->NewStringUTF(out);
 }

@@ -26,6 +26,10 @@ data class FexRuntimeState(
     val fexElfClass: String,
     val fexInterpreterHint: String,
     val nativeExecCheck: String,
+    val sdcardNoExecInfo: String,
+    val internalBinaryPresent: Boolean,
+    val internalExecCheck: String,
+    val internalNoExecInfo: String,
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
     val rootfsSizeBytes: Long,
@@ -64,9 +68,11 @@ data class FexRuntimeState(
         if (fexElfArch != "AArch64" || fexElfClass != "ELF64") {
             return "FEXLoader arch mismatch ($fexElfArch/$fexElfClass); expected AArch64/ELF64"
         }
-        if (!fexBinaryExecutable) return "FEXLoader not executable ($nativeExecCheck)"
+        if (!fexBinaryExecutable && !internalBinaryPresent) {
+            return "FEXLoader not executable on /sdcard ($sdcardNoExecInfo); try Stage Internal"
+        }
         if (!rootfsPresent) return "RootFS directory is empty"
-        return "ARM64 + FEXLoader(AArch64/ELF64) + RootFS(${formattedRootfsSize()}) present"
+        return "ARM64 + FEXLoader(AArch64/ELF64) + RootFS(${formattedRootfsSize()}) ready"
     }
 }
 
@@ -132,6 +138,7 @@ object FexRuntimeManager {
   "backend": "fex",
   "threads": $safeThreads,
   "pkg_dir": "/sdcard/PGPS4/pkg",
+  "extracted_dir": "/sdcard/PGPS4/extracted",
   "rootfs_dir": "/sdcard/PGPS4/runtime/fex/rootfs",
   "fex_binary": "/sdcard/PGPS4/runtime/fex/bin/FEXLoader",
   "log_dir": "/sdcard/PGPS4/runtime/fex/logs"
@@ -195,6 +202,26 @@ object FexRuntimeManager {
         return cpuThreads
     }
 
+    fun stageFexBinaryToInternal(pgps4Root: File, appFilesDir: File): Result<File> {
+        return try {
+            val src = File(pgps4Root, "runtime/fex/bin/FEXLoader")
+            if (!src.exists() || !src.isFile || src.length() == 0L) {
+                return Result.failure(IllegalStateException("FEXLoader missing in /sdcard/PGPS4/runtime/fex/bin"))
+            }
+            val internalBinDir = File(appFilesDir, "runtime/fex/bin")
+            if (!internalBinDir.exists()) internalBinDir.mkdirs()
+            val dst = File(internalBinDir, "FEXLoader")
+            src.inputStream().use { input ->
+                dst.outputStream().use { output -> input.copyTo(output) }
+            }
+            dst.setReadable(true, false)
+            dst.setExecutable(true, false)
+            Result.success(dst)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun clearProbeLog(pgps4Root: File) {
         val logsDir = File(pgps4Root, "runtime/fex/logs")
         if (!logsDir.exists()) logsDir.mkdirs()
@@ -225,13 +252,19 @@ object FexRuntimeManager {
         return target.delete()
     }
 
-    fun appendDiagnosticSnapshot(pgps4Root: File, state: FexRuntimeState, nativeInfo: String, selectedPkg: PkgInfo?): String {
+    fun appendDiagnosticSnapshot(
+        pgps4Root: File,
+        state: FexRuntimeState,
+        nativeInfo: String,
+        vulkanInfo: String,
+        selectedPkg: PkgInfo?
+    ): String {
         val logsDir = File(pgps4Root, "runtime/fex/logs")
         if (!logsDir.exists()) logsDir.mkdirs()
         val probeLog = File(logsDir, "probe.log")
         val stamp = nowStamp()
         val pkgSummary = if (selectedPkg != null) {
-            "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, inBounds=${selectedPkg.tableOffsetInBounds}, title=${selectedPkg.detectedTitleId ?: "none"})"
+            "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, inBounds=${selectedPkg.tableOffsetInBounds}, entries=${selectedPkg.parsedEntries.size}, title=${selectedPkg.sfoTitle ?: selectedPkg.detectedTitleId ?: "none"})"
         } else {
             "none"
         }
@@ -240,8 +273,10 @@ object FexRuntimeManager {
             appendLine("Status: ${state.statusLine()}")
             appendLine("Readiness: ${state.readinessDetail()}")
             appendLine("ELF/Interp: ${state.fexElfArch}/${state.fexElfClass} | ${state.fexInterpreterHint}")
-            appendLine("NativeExec: ${state.nativeExecCheck}")
+            appendLine("SDCardExec: ${state.nativeExecCheck} | ${state.sdcardNoExecInfo}")
+            appendLine("InternalExec: ${state.internalExecCheck} | ${state.internalNoExecInfo}")
             appendLine("System: $nativeInfo")
+            appendLine("Vulkan: ${vulkanInfo.replace("\n", " | ")}")
             appendLine("RootFS: entries=${state.rootfsEntryCount}, size=${state.formattedRootfsSize()}, subdirs=${state.rootfsSubdirsPresent.joinToString(",")}")
             appendLine("SelectedPKG: $pkgSummary")
         }
@@ -249,19 +284,23 @@ object FexRuntimeManager {
         return "[$stamp] Snapshot written to probe.log"
     }
 
-    fun ensureAndInspect(pgps4Root: File): FexRuntimeState {
+    fun ensureAndInspect(pgps4Root: File, appFilesDir: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
+        val extractedDir = File(pgps4Root, "extracted")
         val fexRoot = File(pgps4Root, "runtime/fex")
         val binDir = File(fexRoot, "bin")
         val rootfsDir = File(fexRoot, "rootfs")
         val configDir = File(fexRoot, "config")
         val logsDir = File(fexRoot, "logs")
+        val internalBinDir = File(appFilesDir, "runtime/fex/bin")
 
         if (!pkgDir.exists()) pkgDir.mkdirs()
+        if (!extractedDir.exists()) extractedDir.mkdirs()
         if (!binDir.exists()) binDir.mkdirs()
         if (!rootfsDir.exists()) rootfsDir.mkdirs()
         if (!configDir.exists()) configDir.mkdirs()
         if (!logsDir.exists()) logsDir.mkdirs()
+        if (!internalBinDir.exists()) internalBinDir.mkdirs()
 
         val defaultThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val configFile = File(configDir, "fex_default.json")
@@ -290,15 +329,23 @@ object FexRuntimeManager {
             }
         }
 
+        val internalBinary = File(internalBinDir, "FEXLoader")
+        if (internalBinary.exists() && !internalBinary.canExecute()) {
+            try {
+                internalBinary.setExecutable(true, false)
+            } catch (_: Exception) {
+            }
+        }
+
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(2800)
+            probeLog.readText().trim().takeLast(3200)
         } else {
             "Probe not run yet."
         }
         val stderrLog = File(logsDir, "fex_stderr.log")
         val stderrText = if (stderrLog.exists() && stderrLog.length() > 0L) {
-            stderrLog.readText().trim().takeLast(1400)
+            stderrLog.readText().trim().takeLast(1600)
         } else {
             "fex_stderr.log empty."
         }
@@ -322,6 +369,13 @@ object FexRuntimeManager {
         } else {
             "missing"
         }
+        val internalExec = if (internalBinary.exists()) {
+            NativeRuntimeBridge.checkExecutable(internalBinary.absolutePath)
+        } else {
+            "not staged"
+        }
+        val sdNoExec = NativeRuntimeBridge.checkMountNoExec(binDir.absolutePath)
+        val intNoExec = NativeRuntimeBridge.checkMountNoExec(internalBinDir.absolutePath)
         val abis = Build.SUPPORTED_ABIS?.toList() ?: emptyList()
 
         return FexRuntimeState(
@@ -337,6 +391,10 @@ object FexRuntimeManager {
             fexElfClass = elfClass,
             fexInterpreterHint = interpHint,
             nativeExecCheck = execCheck,
+            sdcardNoExecInfo = sdNoExec,
+            internalBinaryPresent = internalBinary.exists() && internalBinary.isFile && internalBinary.length() > 0L,
+            internalExecCheck = internalExec,
+            internalNoExecInfo = intNoExec,
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,
             rootfsSizeBytes = rootfsBytes,
@@ -349,7 +407,13 @@ object FexRuntimeManager {
         )
     }
 
-    fun runFexProbe(pgps4Root: File, argFlag: String? = "--version", extraArg: String? = null): String {
+    fun runFexProbe(
+        pgps4Root: File,
+        appFilesDir: File,
+        argFlag: String? = "--version",
+        extraArg: String? = null,
+        useInternalBinary: Boolean = false
+    ): String {
         val fexRoot = File(pgps4Root, "runtime/fex")
         val rootfsDir = File(fexRoot, "rootfs")
         val configFile = File(fexRoot, "config/fex_default.json")
@@ -357,11 +421,16 @@ object FexRuntimeManager {
         val logsDir = File(fexRoot, "logs")
         if (!logsDir.exists()) logsDir.mkdirs()
         val probeLog = File(logsDir, "probe.log")
-        val fexBinary = File(fexRoot, "bin/FEXLoader")
+        val fexBinary = if (useInternalBinary) {
+            File(appFilesDir, "runtime/fex/bin/FEXLoader")
+        } else {
+            File(fexRoot, "bin/FEXLoader")
+        }
+        val modeTag = if (useInternalBinary) "internal" else "sdcard"
         val stamp = nowStamp()
 
         if (!fexBinary.exists() || !fexBinary.isFile) {
-            val msg = "[$stamp] Probe skipped: FEXLoader missing"
+            val msg = "[$stamp] Probe($modeTag) skipped: FEXLoader missing"
             probeLog.appendText("$msg\n")
             return msg
         }
@@ -372,7 +441,8 @@ object FexRuntimeManager {
             if (argFlag != null) add(argFlag)
             if (extraArg != null) add(extraArg)
         }
-        val envMeta = "ROOTFS=${rootfsDir.absolutePath} CFG=${configFile.absolutePath} LOG=${stderrFile.absolutePath}"
+        val libPath = "${rootfsDir.absolutePath}/lib:${rootfsDir.absolutePath}/lib64:${rootfsDir.absolutePath}/usr/lib"
+        val envMeta = "MODE=$modeTag ROOTFS=${rootfsDir.absolutePath} CFG=${configFile.absolutePath}"
 
         return try {
             val pb = ProcessBuilder(cmd)
@@ -381,13 +451,14 @@ object FexRuntimeManager {
             pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
             pb.environment()["FEX_APP_CONFIG"] = configFile.absolutePath
             pb.environment()["FEX_LOG"] = stderrFile.absolutePath
+            pb.environment()["LD_LIBRARY_PATH"] = libPath
 
             val process = pb.start()
             val finished = process.waitFor(5, TimeUnit.SECONDS)
             val output = process.inputStream.bufferedReader().use { it.readText().trim() }
             if (!finished) {
                 process.destroyForcibly()
-                val msg = "[$stamp] Probe timeout (>5s) [$execInfo]"
+                val msg = "[$stamp] Probe($modeTag) timeout (>5s) [$execInfo]"
                 probeLog.appendText("$msg\nEnv: $envMeta\n$output\n")
                 msg
             } else {
@@ -395,12 +466,12 @@ object FexRuntimeManager {
                 val exitDesc = describeExitCode(code)
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
                 val label = listOfNotNull(argFlag, extraArg).joinToString(" ").ifEmpty { "no-args" }
-                val msg = "[$stamp] $exitDesc ($label): ${firstLine.take(65)}"
+                val msg = "[$stamp] $exitDesc [$modeTag/$label]: ${firstLine.take(65)}"
                 probeLog.appendText("$msg\nEnv: $envMeta\nNativeExec: $execInfo\n$output\n")
                 msg
             }
         } catch (e: Exception) {
-            val msg = "[$stamp] Probe error: ${e.javaClass.simpleName}: ${e.message}"
+            val msg = "[$stamp] Probe($modeTag) error: ${e.javaClass.simpleName}: ${e.message}"
             probeLog.appendText("$msg\nEnv: $envMeta\nNativeExec: $execInfo\n")
             msg
         }
