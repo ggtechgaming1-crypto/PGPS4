@@ -513,7 +513,16 @@ private fun Pgps4HomeScreen(
                         Button(onClick = { onProbeFexClick(null, null) }) {
                             Text("Run Bare")
                         }
-                        if (selectedPkg != null) {
+                        Button(
+                            onClick = {
+                                onProbeFexClick("--rootfs", "/sdcard/PGPS4/runtime/fex/rootfs")
+                            }
+                        ) {
+                            Text("Probe RootFS")
+                        }
+                    }
+                    if (selectedPkg != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
                                     val cleanTarget = selectedPkg.name.removePrefix("[Folder] ")
@@ -552,8 +561,13 @@ private fun Pgps4HomeScreen(
                     Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
                     if (selectedPkg != null) {
                         val titlePart = selectedPkg.detectedTitleId ?: "No CUSA ID in header"
+                        val stateTag = when {
+                            selectedPkg.sizeBytes <= 0L -> "Empty(0B)"
+                            selectedPkg.isCntPkg -> "Valid CNT"
+                            else -> "Non-CNT"
+                        }
                         Text(
-                            text = "Selected: ${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, $titlePart)",
+                            text = "Selected [$stateTag]: ${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, $titlePart)",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -576,10 +590,10 @@ private fun Pgps4HomeScreen(
                             items(pkgItems) { pkg ->
                                 val idPart = pkg.detectedTitleId?.let { " | $it" } ?: ""
                                 val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
-                                val headerLabel = if (pkg.isCntPkg) {
-                                    "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}$idPart)"
-                                } else {
-                                    "Non-CNT (${pkg.magicHex}$idPart)"
+                                val headerLabel = when {
+                                    pkg.sizeBytes <= 0L -> "Empty File$idPart"
+                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}$idPart)"
+                                    else -> "Non-CNT (${pkg.magicHex}$idPart)"
                                 }
                                 Text(
                                     text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",
