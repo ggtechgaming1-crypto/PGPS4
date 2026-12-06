@@ -21,6 +21,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Download Prebuilt FEXCore ARM64
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID=$(gh run list --workflow=build_fexcore_android.yml --status=success -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$RUN_ID" ]; then
+            mkdir -p app/src/main/cpp/third_party/fexcore
+            gh run download "$RUN_ID" -n fexcore-android-arm64 -D app/src/main/cpp/third_party/fexcore
+            ls -lh app/src/main/cpp/third_party/fexcore/fex_build/FEXCore/Source/libFEXCore.a
+          fi
+
       - name: Generate Gradle Wrapper & Build Debug APK
         run: |
           mkdir -p /tmp/gw
