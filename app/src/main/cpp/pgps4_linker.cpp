@@ -17,7 +17,7 @@ static std::deque<std::string> gRuntimeLogs;
 void appendRuntimeLog(const std::string& line) {
     std::lock_guard<std::mutex> lock(gLogMutex);
     gRuntimeLogs.push_back(line);
-    if (gRuntimeLogs.size() > 240) {
+    if (gRuntimeLogs.size() > 300) {
         gRuntimeLogs.pop_front();
     }
 }
@@ -45,32 +45,55 @@ uint64_t getHleTrampolineAddress(uint32_t slotIndex) {
     return 0x7FFF00000000ULL + (static_cast<uint64_t>(slotIndex) * 16ULL);
 }
 
-// Core Orbis NID -> PS4 HLE API dictionary
+// Core Orbis NID -> PS4 HLE API dictionary (Kernel, CRT0, Libc, VideoOut, GNM, Pad, Audio, Sysmodule)
 std::string lookupKnownOrbisNid(const std::string& nid) {
     static const std::unordered_map<std::string, std::string> kNidMap = {
+        // libkernel / CRT0 / Memory / Threading
         {"QvsKzerrL6U", "sceKernelUsleep"},
         {"4J2s9ABbh58", "sceKernelGetProcessTime"},
         {"rTXw65TTwhA", "sceKernelAllocateDirectMemory"},
         {"L-Q3LEjIbgA", "sceKernelMapDirectMemory"},
+        {"B+vc2AO2Zrc", "sceKernelReleaseDirectMemory"},
+        {"pO96ACdYTOY", "sceKernelGetDirectMemorySize"},
+        {"mL8NDH86iQI", "sceKernelMapNamedFlexibleMemory"},
         {"wzvqT4UqKX8", "sceKernelLoadStartModule"},
         {"D0OdFMjp46I", "sceKernelCreateEqueue"},
         {"fzyMKs9ft08", "sceKernelWaitEqueue"},
         {"OxhIB8V-Eus", "scePthreadCreate"},
         {"2Of0f+3mhhE", "scePthreadMutexInit"},
+        {"ltCfaGr2JGE", "scePthreadMutexLock"},
+        {"9UK1v1uxL+A", "scePthreadMutexUnlock"},
+        {"2Tb92quprl0", "scePthreadCondInit"},
+        {"Op8TBGY5KHg", "scePthreadCondWait"},
+        {"k+17y168c4I", "scePthreadAttrInit"},
+        {"14bOACANTBo", "scePthreadOnce"},
+        {"3k+-+530d38", "sceKernelGetCompiledSdkVersion"},
+        {"+g+O-g-p-gI", "sceKernelIsNeoMode"},
+        {"WB66evu8BOU", "sceKernelGetModuleInfoFromAddr"},
+        {"1G3lF1Gg1k8", "sceKernelOpen"},
+        {"+rOH1PrSDbg", "sceKernelRead"},
+        {"4wS-2-1-2-3", "sceKernelClose"},
+        {"k+AXqu2-eBc", "sceKernelStat"},
+        {"2-mG7H8+J4Y", "sceFiosInitialize"},
+        // libSceVideoOut & libSceGnmDriver
         {"Up36PTk687E", "sceVideoOutOpen"},
         {"w3BY+tAEiQY", "sceVideoOutRegisterBuffers"},
         {"U46GkNVQArY", "sceVideoOutSubmitFlip"},
         {"j6RaAUlaLv0", "sceVideoOutWaitVblank"},
+        {"i6-sR91Wt-4", "sceVideoOutSetFlipRate"},
         {"zwY0YV91TTI", "sceGnmSubmitCommandBuffers"},
         {"xbxNatawoG8", "sceGnmSubmitAndFlipCommandBuffers"},
         {"GG6441Z+m3Y", "sceGnmDrawIndex"},
         {"b0xyllnVY-I", "sceGnmWaitUntilSafeForRendering"},
+        {"t-8-8-8-8-8", "sceGnmSubmitDone"},
+        // libScePad & libSceAudioOut
         {"hv1luiJrqQM", "scePadInit"},
         {"YndgXqQVV7c", "scePadOpen"},
         {"YMyLXq515mQ", "scePadReadState"},
         {"Jfjubd+t+rI", "sceAudioOutInit"},
         {"ekNvsT22rsY", "sceAudioOutOpen"},
         {"QOQtbeDqsT4", "sceAudioOutOutput"},
+        // System / User / SaveData / Net
         {"g8cM39EUZ6o", "sceSysmoduleLoadModule"},
         {"j3YMu0Q+t5c", "sceUserServiceInitialize"},
         {"y6EY3kt91sY", "sceUserServiceGetInitialUser"},
@@ -79,7 +102,12 @@ std::string lookupKnownOrbisNid(const std::string& nid) {
         {"0z45WHil+LI", "sceSaveDataMount2"},
         {"Nlev7Lg8k3A", "sceNetInit"},
         {"0Tf-81hF5A4", "sceNpCheckCallback"},
-        {"2-mG7H8+J4Y", "sceFiosInitialize"}
+        // Libc / C++ runtime
+        {"Q3VBxCXhUHs", "__cxa_atexit"},
+        {"8zsu04XNsZ4", "malloc"},
+        {"tIhsqj0qsFE", "free"},
+        {"Q3VBxCXhUH0", "memset"},
+        {"Q3VBxCXhUH1", "memcpy"}
     };
     auto it = kNidMap.find(nid);
     if (it != kNidMap.end()) return it->second;
@@ -371,27 +399,38 @@ bool loadAndLinkGuestFself(
         }
     }
 
-    // 2. Read PT_SCE_DYNLIBDATA and PT_DYNAMIC
+    // 2. Read PT_SCE_DYNLIBDATA and PT_DYNAMIC with full multi-source fallback
     std::vector<uint8_t> dynlibData;
     if (dynlibPh != nullptr) {
         readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynlibPh, dynlibData);
     }
 
+    std::string dynSource = "None";
     std::vector<uint8_t> dynBytes;
     if (dynPh != nullptr) {
-        if (!readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynPh, dynBytes)) {
-            if (dynPh->vaddr >= baseVa && dynPh->filesz >= 16 && (dynPh->vaddr - baseVa) + dynPh->filesz <= span) {
-                size_t len = static_cast<size_t>(std::min<uint64_t>(dynPh->filesz, 131072ULL));
-                dynBytes.resize(len);
-                std::memcpy(dynBytes.data(), static_cast<uint8_t*>(arena) + (dynPh->vaddr - baseVa), len);
-            } else if (!dynlibData.empty() && dynlibPh != nullptr && dynPh->offset >= dynlibPh->offset) {
-                uint64_t relOff = dynPh->offset - dynlibPh->offset;
-                if (relOff + 16 <= dynlibData.size()) {
-                    size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, dynlibData.size() - relOff, 131072ULL}));
-                    dynBytes.assign(dynlibData.begin() + static_cast<ptrdiff_t>(relOff),
-                                    dynlibData.begin() + static_cast<ptrdiff_t>(relOff + len));
-                }
+        if (readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynPh, dynBytes)) {
+            dynSource = "SELF";
+        } else if (dynPh->vaddr >= baseVa && dynPh->filesz >= 16 && (dynPh->vaddr - baseVa) + dynPh->filesz <= span) {
+            size_t len = static_cast<size_t>(std::min<uint64_t>(dynPh->filesz, 131072ULL));
+            dynBytes.resize(len);
+            std::memcpy(dynBytes.data(), static_cast<uint8_t*>(arena) + (dynPh->vaddr - baseVa), len);
+            dynSource = "Arena";
+        } else if (!dynlibData.empty() && dynlibPh != nullptr && dynPh->offset >= dynlibPh->offset) {
+            uint64_t relOff = dynPh->offset - dynlibPh->offset;
+            if (relOff + 16 <= dynlibData.size()) {
+                size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, dynlibData.size() - relOff, 131072ULL}));
+                dynBytes.assign(dynlibData.begin() + static_cast<ptrdiff_t>(relOff),
+                                dynlibData.begin() + static_cast<ptrdiff_t>(relOff + len));
+                dynSource = "DynlibData";
             }
+        } else if (dynPh->offset > 0 && dynPh->filesz >= 16 && (elfOff + dynPh->offset) < fileSize) {
+            uint64_t rawPos = elfOff + dynPh->offset;
+            size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, fileSize - rawPos, 131072ULL}));
+            dynBytes.resize(len);
+            std::fseek(fp, static_cast<long>(rawPos), SEEK_SET);
+            size_t rd = std::fread(dynBytes.data(), 1, len, fp);
+            dynBytes.resize(rd);
+            if (!dynBytes.empty()) dynSource = "RawFile";
         }
     }
 
@@ -400,12 +439,14 @@ bool loadAndLinkGuestFself(
     uint64_t symTabOff = 0, symTabSz = 0;
     uint64_t jmpRelOff = 0, jmpRelSz = 0;
     uint64_t relaOff = 0, relaSz = 0;
+    uint32_t dynTagCount = 0;
     std::vector<uint64_t> neededModNameOffs;
 
     for (size_t off = 0; off + 16 <= dynBytes.size(); off += 16) {
         uint64_t tag = rd64(dynBytes.data(), off);
         uint64_t val = rd64(dynBytes.data(), off + 8);
         if (tag == 0ULL) break;
+        dynTagCount++;
         switch (tag) {
             case 0x61000035ULL: case 5ULL:  strTabOff = val; break;
             case 0x61000037ULL: case 10ULL: strTabSz = val; break;
@@ -434,7 +475,7 @@ bool loadAndLinkGuestFself(
         auto processRelaTable = [&](uint64_t tblOff, uint64_t tblSz, bool isPlt) {
             if (tblSz < 24 || tblOff >= dynlibData.size()) return;
             uint64_t avail = std::min<uint64_t>(tblSz, dynlibData.size() - tblOff);
-            uint64_t count = std::min<uint64_t>(avail / 24ULL, 16384ULL);
+            uint64_t count = std::min<uint64_t>(avail / 24ULL, 32768ULL);
 
             for (uint64_t i = 0; i < count; ++i) {
                 size_t rPos = static_cast<size_t>(tblOff + i * 24ULL);
@@ -452,7 +493,6 @@ bool loadAndLinkGuestFself(
                     wr64(arenaBytes, patchOff, val);
                     outMod.relaApplied++;
                 } else if (rType == 7U || rType == 6U || rType == 1U) {
-                    // JUMP_SLOT / GLOB_DAT / 64
                     std::string rawSym;
                     if (symTabOff + static_cast<uint64_t>(symIdx) * 24ULL + 24ULL <= dynlibData.size()) {
                         size_t sPos = static_cast<size_t>(symTabOff + static_cast<uint64_t>(symIdx) * 24ULL);
@@ -466,7 +506,6 @@ bool loadAndLinkGuestFself(
                         }
                     }
 
-                    // Extract 11-char Orbis NID before '#'
                     std::string nid = rawSym;
                     size_t hashPos = nid.find('#');
                     if (hashPos != std::string::npos) nid = nid.substr(0, hashPos);
@@ -481,11 +520,9 @@ bool loadAndLinkGuestFself(
                     if (isPlt) outMod.pltBound++;
                     else outMod.relaApplied++;
 
-                    if (outMod.importSlots.size() < 256) {
-                        outMod.importSlots.push_back(BoundImportSlot{
-                            rOffset, rawSym, nid, isKnown ? known : ("stub_" + nid), isKnown
-                        });
-                    }
+                    outMod.importSlots.push_back(BoundImportSlot{
+                        rOffset, rawSym, nid, isKnown ? known : ("stub_" + nid), isKnown
+                    });
                 }
             }
         };
@@ -499,7 +536,6 @@ bool loadAndLinkGuestFself(
         std::string dumpPath = sessionDir + "/eboot_unpacked.elf";
         FILE* outFp = std::fopen(dumpPath.c_str(), "wb");
         if (outFp) {
-            // Write ELF header + phdrs + PT_LOAD bodies at their ELF offsets
             size_t headerBlock = std::min<size_t>(got - elfOff, 64U + static_cast<size_t>(ePhnum) * ePhent);
             std::fwrite(hdr.data() + elfOff, 1, headerBlock, outFp);
             for (const auto& ph : phdrs) {
@@ -518,15 +554,16 @@ bool loadAndLinkGuestFself(
     std::fclose(fp);
     outMod.loaded = (outMod.ptLoadMapped > 0);
 
-    char logBuf[320];
+    char logBuf[360];
     std::snprintf(
         logBuf,
         sizeof(logBuf),
-        "[Linker] Loaded %u/%u PT_LOAD (%.2fMB) | Entry=0x%llX | Rela=%u PLT=%u | HLE=%u known / %u stubs",
+        "[Linker] PT_LOAD:%u/%u (%.2fMB) | Dyn:%u(%s) | Rela:%u PLT:%u | HLE:%u known / %u stubs",
         outMod.ptLoadMapped,
         outMod.ptLoadTotal,
         static_cast<double>(outMod.arenaSize) / (1024.0 * 1024.0),
-        static_cast<unsigned long long>(outMod.entryVaddr),
+        dynTagCount,
+        dynSource.c_str(),
         outMod.relaApplied,
         outMod.pltBound,
         outMod.hleKnownCount,

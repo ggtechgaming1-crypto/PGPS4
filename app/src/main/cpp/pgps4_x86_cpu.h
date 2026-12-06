@@ -29,8 +29,10 @@ private:
     static constexpr uint64_t kHleTrampolineEnd  = 0x7FFF01000000ULL;
     static constexpr uint64_t kExitSentinelRip   = 0x7FFE00000000ULL;
     static constexpr size_t   kGuestStackSize    = 2ULL * 1024ULL * 1024ULL;
+    static constexpr size_t   kGuestTlsSize      = 64ULL * 1024ULL;
 
-    uint64_t regs[16]{}; // 0:RAX 1:RCX 2:RDX 3:RBX 4:RSP 5:RBP 6:RSI 7:RDI 8..15:R8..R15
+    uint64_t regs[16]{};     // 0:RAX..7:RDI, 8:R8..15:R15
+    uint64_t xmm[16][2]{};   // 16 x 128-bit XMM registers
     uint64_t rip = 0;
     uint64_t rflags = 0x202ULL;
     uint64_t fsBase = 0;
@@ -38,7 +40,14 @@ private:
     void* stackBase = nullptr;
     uint64_t stackVaddrLow = 0;
     uint64_t stackVaddrHigh = 0;
+
+    void* tlsBase = nullptr;
+    uint64_t tlsVaddrLow = 0;
+    uint64_t tlsVaddrHigh = 0;
+
     bool initialized = false;
+    bool halted = false;
+    std::string haltReason;
 
     uint64_t totalInsns = 0;
     uint64_t totalTraps = 0;
@@ -50,8 +59,12 @@ private:
     bool push64(const LoadedGuestModule& mod, uint64_t val);
     bool pop64(const LoadedGuestModule& mod, uint64_t& outVal);
 
-    void updateFlagsSub64(uint64_t a, uint64_t b, uint64_t res);
-    void updateFlagsLogic64(uint64_t res);
+    uint64_t readReg(uint8_t idx, int size, bool hasRex) const;
+    void writeReg(uint8_t idx, int size, bool hasRex, uint64_t val);
+
+    void updateFlagsAdd(uint64_t a, uint64_t b, uint64_t res, int size);
+    void updateFlagsSub(uint64_t a, uint64_t b, uint64_t res, int size);
+    void updateFlagsLogic(uint64_t res, int size);
     bool evalCondition(uint8_t cc) const;
     bool handleHleTrampoline(const LoadedGuestModule& mod);
     bool handleOrbisSyscall();

@@ -15,16 +15,25 @@ void X86GuestCpu::reset() {
         munmap(stackBase, kGuestStackSize);
         stackBase = nullptr;
     }
+    if (tlsBase != nullptr) {
+        munmap(tlsBase, kGuestTlsSize);
+        tlsBase = nullptr;
+    }
     std::memset(regs, 0, sizeof(regs));
+    std::memset(xmm, 0, sizeof(xmm));
     rip = 0;
     rflags = 0x202ULL;
     fsBase = 0;
     stackVaddrLow = 0;
     stackVaddrHigh = 0;
+    tlsVaddrLow = 0;
+    tlsVaddrHigh = 0;
     totalInsns = 0;
     totalTraps = 0;
     totalSyscalls = 0;
     initialized = false;
+    halted = false;
+    haltReason.clear();
 }
 
 bool X86GuestCpu::init(const LoadedGuestModule& mod) {
@@ -34,7 +43,11 @@ bool X86GuestCpu::init(const LoadedGuestModule& mod) {
     }
 
     void* st = mmap(nullptr, kGuestStackSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (st == MAP_FAILED) {
+    if (st == MAP_FAILED) return false;
+
+    void* tls = mmap(nullptr, kGuestTlsSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (tls == MAP_FAILED) {
+        munmap(st, kGuestStackSize);
         return false;
     }
 
@@ -42,27 +55,59 @@ bool X86GuestCpu::init(const LoadedGuestModule& mod) {
     stackVaddrLow = reinterpret_cast<uint64_t>(st);
     stackVaddrHigh = stackVaddrLow + kGuestStackSize;
 
-    // Set up PS4 Orbis entry registers (System V AMD64 ABI)
+    tlsBase = tls;
+    tlsVaddrLow = reinterpret_cast<uint64_t>(tls);
+    tlsVaddrHigh = tlsVaddrLow + kGuestTlsSize;
+    // Place FS base in middle of TLS block so both negative (TLS vars) and positive (TCB/canary) offsets work
+    fsBase = tlsVaddrLow + (kGuestTlsSize / 2ULL);
+
+    // Initialize Orbis TCB self-pointer at fs:[0x0] and stack canary at fs:[0x28]
+    uint64_t canary = 0x504750533443414EULL;
+    std::memcpy(reinterpret_cast<uint8_t*>(fsBase), &fsBase, 8);
+    std::memcpy(reinterpret_cast<uint8_t*>(fsBase + 0x28ULL), &canary, 8);
+
+    // Copy PT_TLS template if present
+    if (mod.tlsFileSize > 0 && mod.tlsFileSize < (kGuestTlsSize / 2ULL) && mod.tlsVaddr >= mod.baseVaddr) {
+        uint64_t tlsOff = mod.tlsVaddr - mod.baseVaddr;
+        if (tlsOff + mod.tlsFileSize <= mod.arenaSize) {
+            uint64_t dst = fsBase - ((mod.tlsMemSize + 15ULL) & ~15ULL);
+            if (dst >= tlsVaddrLow) {
+                std::memcpy(reinterpret_cast<uint8_t*>(dst),
+                            static_cast<uint8_t*>(mod.arenaBase) + tlsOff,
+                            static_cast<size_t>(mod.tlsFileSize));
+            }
+        }
+    }
+
     uint64_t runtimeBase = reinterpret_cast<uint64_t>(mod.arenaBase);
     rip = runtimeBase + (mod.entryVaddr - mod.baseVaddr);
-    regs[4] = (stackVaddrHigh - 0x100ULL) & ~0xFULL; // RSP (16-byte aligned)
+    regs[4] = (stackVaddrHigh - 0x200ULL) & ~0xFULL; // RSP
     regs[5] = regs[4];                                // RBP
-    // RDI = pointer to Orbis entry args (argc=1, argv[0]="eboot.bin")
-    regs[7] = stackVaddrHigh - 0x80ULL;
-    fsBase = (mod.tlsVaddr >= mod.baseVaddr) ? (runtimeBase + (mod.tlsVaddr - mod.baseVaddr)) : stackVaddrLow;
 
-    // Push exit sentinel return address onto guest stack
+    // Prepare Orbis entry args on stack: [argc=1, argv[0]="eboot.bin", NULL]
+    uint64_t argStrAddr = stackVaddrHigh - 0x40ULL;
+    const char* progName = "eboot.bin";
+    std::memcpy(reinterpret_cast<char*>(argStrAddr), progName, 10);
+    uint64_t entryArgsAddr = stackVaddrHigh - 0x100ULL;
+    uint64_t argcVal = 1;
+    uint64_t nullVal = 0;
+    std::memcpy(reinterpret_cast<uint8_t*>(entryArgsAddr), &argcVal, 8);
+    std::memcpy(reinterpret_cast<uint8_t*>(entryArgsAddr + 8), &argStrAddr, 8);
+    std::memcpy(reinterpret_cast<uint8_t*>(entryArgsAddr + 16), &nullVal, 8);
+    regs[7] = entryArgsAddr; // RDI = entry args
+
     push64(mod, kExitSentinelRip);
-
     initialized = true;
-    char buf[220];
+
+    char buf[240];
     std::snprintf(
         buf,
         sizeof(buf),
-        "[CPU:x86_64] Init OK | RIP=0x%llX (VA 0x%llX) | RSP=0x%llX | Stack=2MB",
+        "[CPU:x86_64] Init OK | RIP=0x%llX (VA 0x%llX) | RSP=0x%llX | FS=0x%llX",
         static_cast<unsigned long long>(rip),
         static_cast<unsigned long long>(mod.entryVaddr),
-        static_cast<unsigned long long>(regs[4])
+        static_cast<unsigned long long>(regs[4]),
+        static_cast<unsigned long long>(fsBase)
     );
     appendRuntimeLog(buf);
     return true;
@@ -70,17 +115,17 @@ bool X86GuestCpu::init(const LoadedGuestModule& mod) {
 
 uint8_t* X86GuestCpu::translatePtr(const LoadedGuestModule& mod, uint64_t addr, size_t len) const {
     if (len == 0) return nullptr;
-    // 1. Runtime arena address
     uint64_t arenaLo = reinterpret_cast<uint64_t>(mod.arenaBase);
     uint64_t arenaHi = arenaLo + mod.arenaSize;
     if (addr >= arenaLo && addr + len <= arenaHi && addr + len >= addr) {
         return reinterpret_cast<uint8_t*>(addr);
     }
-    // 2. Guest stack address
     if (addr >= stackVaddrLow && addr + len <= stackVaddrHigh && addr + len >= addr) {
         return reinterpret_cast<uint8_t*>(addr);
     }
-    // 3. Raw guest VA fallback (baseVaddr .. baseVaddr + arenaSize)
+    if (addr >= tlsVaddrLow && addr + len <= tlsVaddrHigh && addr + len >= addr) {
+        return reinterpret_cast<uint8_t*>(addr);
+    }
     if (addr >= mod.baseVaddr && (addr - mod.baseVaddr) + len <= mod.arenaSize) {
         return static_cast<uint8_t*>(mod.arenaBase) + (addr - mod.baseVaddr);
     }
@@ -112,18 +157,76 @@ bool X86GuestCpu::pop64(const LoadedGuestModule& mod, uint64_t& outVal) {
     return true;
 }
 
-void X86GuestCpu::updateFlagsSub64(uint64_t a, uint64_t b, uint64_t res) {
-    rflags &= ~(0x1ULL | 0x40ULL | 0x80ULL | 0x800ULL);
-    if (res == 0) rflags |= 0x40ULL;             // ZF
-    if ((res >> 63) & 1ULL) rflags |= 0x80ULL;   // SF
-    if (a < b) rflags |= 0x1ULL;                 // CF
-    if ((((a ^ b) & (a ^ res)) >> 63) & 1ULL) rflags |= 0x800ULL; // OF
+uint64_t X86GuestCpu::readReg(uint8_t idx, int size, bool hasRex) const {
+    if (size == 1) {
+        if (!hasRex && idx >= 4 && idx <= 7) {
+            return (regs[idx - 4] >> 8) & 0xFFULL; // AH, CH, DH, BH
+        }
+        return regs[idx & 15] & 0xFFULL;
+    }
+    if (size == 2) return regs[idx & 15] & 0xFFFFULL;
+    if (size == 4) return regs[idx & 15] & 0xFFFFFFFFULL;
+    return regs[idx & 15];
 }
 
-void X86GuestCpu::updateFlagsLogic64(uint64_t res) {
+void X86GuestCpu::writeReg(uint8_t idx, int size, bool hasRex, uint64_t val) {
+    if (size == 1) {
+        if (!hasRex && idx >= 4 && idx <= 7) {
+            uint8_t r = idx - 4;
+            regs[r] = (regs[r] & ~0xFF00ULL) | ((val & 0xFFULL) << 8);
+        } else {
+            regs[idx & 15] = (regs[idx & 15] & ~0xFFULL) | (val & 0xFFULL);
+        }
+    } else if (size == 2) {
+        regs[idx & 15] = (regs[idx & 15] & ~0xFFFFULL) | (val & 0xFFFFULL);
+    } else if (size == 4) {
+        // 32-bit writes zero-extend to 64-bit in x86_64
+        regs[idx & 15] = val & 0xFFFFFFFFULL;
+    } else {
+        regs[idx & 15] = val;
+    }
+}
+
+static uint64_t sizeMask(int size) {
+    if (size == 1) return 0xFFULL;
+    if (size == 2) return 0xFFFFULL;
+    if (size == 4) return 0xFFFFFFFFULL;
+    return 0xFFFFFFFFFFFFFFFFULL;
+}
+
+static uint64_t signBit(int size) {
+    return 1ULL << (size * 8 - 1);
+}
+
+void X86GuestCpu::updateFlagsAdd(uint64_t a, uint64_t b, uint64_t res, int size) {
+    uint64_t m = sizeMask(size);
+    uint64_t sb = signBit(size);
+    a &= m; b &= m; res &= m;
     rflags &= ~(0x1ULL | 0x40ULL | 0x80ULL | 0x800ULL);
     if (res == 0) rflags |= 0x40ULL;
-    if ((res >> 63) & 1ULL) rflags |= 0x80ULL;
+    if ((res & sb) != 0) rflags |= 0x80ULL;
+    if (res < a) rflags |= 0x1ULL;
+    if (((~(a ^ b) & (a ^ res)) & sb) != 0) rflags |= 0x800ULL;
+}
+
+void X86GuestCpu::updateFlagsSub(uint64_t a, uint64_t b, uint64_t res, int size) {
+    uint64_t m = sizeMask(size);
+    uint64_t sb = signBit(size);
+    a &= m; b &= m; res &= m;
+    rflags &= ~(0x1ULL | 0x40ULL | 0x80ULL | 0x800ULL);
+    if (res == 0) rflags |= 0x40ULL;
+    if ((res & sb) != 0) rflags |= 0x80ULL;
+    if (a < b) rflags |= 0x1ULL;
+    if ((((a ^ b) & (a ^ res)) & sb) != 0) rflags |= 0x800ULL;
+}
+
+void X86GuestCpu::updateFlagsLogic(uint64_t res, int size) {
+    uint64_t m = sizeMask(size);
+    uint64_t sb = signBit(size);
+    res &= m;
+    rflags &= ~(0x1ULL | 0x40ULL | 0x80ULL | 0x800ULL);
+    if (res == 0) rflags |= 0x40ULL;
+    if ((res & sb) != 0) rflags |= 0x80ULL;
 }
 
 bool X86GuestCpu::evalCondition(uint8_t cc) const {
@@ -156,19 +259,17 @@ bool X86GuestCpu::handleHleTrampoline(const LoadedGuestModule& mod) {
 
     std::string fnName = "unknown_slot_" + std::to_string(slotIdx);
     if (slotIdx >= 1 && (slotIdx - 1) < mod.importSlots.size()) {
-        const auto& slot = mod.importSlots[slotIdx - 1];
-        fnName = slot.resolvedName;
+        fnName = mod.importSlots[slotIdx - 1].resolvedName;
     }
 
-    // Default Orbis HLE return value: 0 (SCE_OK)
     uint64_t retVal = 0;
     if (fnName == "sceVideoOutOpen" || fnName == "scePadOpen" || fnName == "sceAudioOutOpen") {
-        retVal = 1; // Valid handle
+        retVal = 1;
     } else if (fnName == "sceKernelGetProcessTime") {
         retVal = totalInsns * 10ULL;
     }
 
-    if (totalTraps <= 24) {
+    if (totalTraps <= 32) {
         char buf[220];
         std::snprintf(
             buf,
@@ -183,11 +284,9 @@ bool X86GuestCpu::handleHleTrampoline(const LoadedGuestModule& mod) {
         appendRuntimeLog(buf);
     }
 
-    regs[0] = retVal; // RAX
+    regs[0] = retVal;
     uint64_t retAddr = 0;
-    if (!pop64(mod, retAddr)) {
-        return false;
-    }
+    if (!pop64(mod, retAddr)) return false;
     rip = retAddr;
     return true;
 }
@@ -195,19 +294,21 @@ bool X86GuestCpu::handleHleTrampoline(const LoadedGuestModule& mod) {
 bool X86GuestCpu::handleOrbisSyscall() {
     totalSyscalls++;
     uint64_t sysNo = regs[0];
-    if (totalSyscalls <= 12) {
-        char buf[160];
+    if (totalSyscalls <= 16) {
+        char buf[180];
         std::snprintf(
             buf,
             sizeof(buf),
-            "[Orbis:Syscall #%llu] num=%llu (rdi=0x%llX) -> 0",
+            "[Orbis:Syscall #%llu] num=%llu (rdi=0x%llX, rsi=0x%llX) -> 0",
             static_cast<unsigned long long>(totalSyscalls),
             static_cast<unsigned long long>(sysNo),
-            static_cast<unsigned long long>(regs[7])
+            static_cast<unsigned long long>(regs[7]),
+            static_cast<unsigned long long>(regs[6])
         );
         appendRuntimeLog(buf);
     }
-    regs[0] = 0; // SCE_OK
+    regs[0] = 0;
+    rflags &= ~0x1ULL; // Clear CF (FreeBSD/Orbis syscall success)
     return true;
 }
 
@@ -218,18 +319,31 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
         rep.stopReason = "CPU not initialized";
         return rep;
     }
+    if (halted) {
+        rep.state = "Paused";
+        rep.stopReason = haltReason;
+        rep.instructionsExecuted = totalInsns;
+        rep.hleTrapsHandled = totalTraps;
+        rep.syscallsHandled = totalSyscalls;
+        rep.lastRip = rip;
+        return rep;
+    }
 
     uint64_t stepCount = 0;
     while (stepCount < maxInstructions) {
         if (rip == kExitSentinelRip) {
+            halted = true;
+            haltReason = "Entry returned cleanly (RAX=" + std::to_string(regs[0]) + ")";
             rep.state = "Exited";
-            rep.stopReason = "Entry returned cleanly (RAX=" + std::to_string(regs[0]) + ")";
+            rep.stopReason = haltReason;
             break;
         }
         if (rip >= kHleTrampolineBase && rip < kHleTrampolineEnd) {
             if (!handleHleTrampoline(mod)) {
+                halted = true;
+                haltReason = "Stack pop failed at HLE trampoline";
                 rep.state = "TrapErr";
-                rep.stopReason = "Stack pop failed at HLE trampoline";
+                rep.stopReason = haltReason;
                 break;
             }
             stepCount++;
@@ -242,25 +356,29 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             if (!readMem(mod, rip, code, 1)) {
                 char buf[128];
                 std::snprintf(buf, sizeof(buf), "Fetch fault @0x%llX", static_cast<unsigned long long>(rip));
+                halted = true;
+                haltReason = buf;
                 rep.state = "Fault";
-                rep.stopReason = buf;
-                appendRuntimeLog("[CPU:x86_64] " + rep.stopReason);
+                rep.stopReason = haltReason;
+                appendRuntimeLog("[CPU:x86_64] " + haltReason);
                 break;
             }
         }
 
         size_t pos = 0;
-        bool rexW = false, rexR = false, rexX = false, rexB = false;
+        bool hasRex = false, rexW = false, rexR = false, rexX = false, rexB = false;
         bool has66 = false;
+        bool hasFs = false;
         uint8_t repPrefix = 0;
 
-        // Parse legacy & REX prefixes
         while (pos < 8) {
             uint8_t b = code[pos];
             if (b == 0x66) { has66 = true; pos++; }
             else if (b == 0xF2 || b == 0xF3) { repPrefix = b; pos++; }
-            else if (b == 0x64 || b == 0x65 || b == 0x2E || b == 0x3E || b == 0xF0) { pos++; }
+            else if (b == 0x64) { hasFs = true; pos++; }
+            else if (b == 0x65 || b == 0x2E || b == 0x3E || b == 0xF0 || b == 0x67) { pos++; }
             else if ((b & 0xF0) == 0x40) {
+                hasRex = true;
                 rexW = (b & 0x08) != 0;
                 rexR = (b & 0x04) != 0;
                 rexX = (b & 0x02) != 0;
@@ -271,18 +389,19 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             }
         }
 
+        int opSize = rexW ? 8 : (has66 ? 2 : 4);
         uint8_t op = code[pos++];
         bool handled = true;
         uint64_t nextRip = rip + pos;
 
-        auto decodeModRmAddr = [&](uint8_t modrm, uint64_t& outAddr, uint8_t& outReg, bool& isMem) -> bool {
+        auto decodeModRm = [&](uint8_t modrm, uint64_t& outEa, uint8_t& outReg, bool& isMem) {
             uint8_t m = (modrm >> 6) & 3;
             outReg = ((modrm >> 3) & 7) | (rexR ? 8 : 0);
             uint8_t rm = (modrm & 7) | (rexB ? 8 : 0);
             if (m == 3) {
                 isMem = false;
-                outAddr = rm;
-                return true;
+                outEa = rm;
+                return;
             }
             isMem = true;
             uint64_t ea = 0;
@@ -317,11 +436,47 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 if (ripRel) ea = (rip + pos) + static_cast<int64_t>(d32);
                 else ea += static_cast<int64_t>(d32);
             }
-            outAddr = ea;
-            return true;
+            if (hasFs) ea += fsBase;
+            outEa = ea;
+        };
+
+        auto readRm = [&](bool isMem, uint64_t ea, int sz) -> uint64_t {
+            if (!isMem) return readReg(static_cast<uint8_t>(ea), sz, hasRex);
+            uint64_t v = 0;
+            readMem(mod, ea, &v, static_cast<size_t>(sz));
+            return v & sizeMask(sz);
+        };
+
+        auto writeRm = [&](bool isMem, uint64_t ea, int sz, uint64_t v) {
+            if (!isMem) writeReg(static_cast<uint8_t>(ea), sz, hasRex, v);
+            else writeMem(mod, ea, &v, static_cast<size_t>(sz));
+        };
+
+        auto execAlu = [&](uint8_t aluOp, uint64_t a, uint64_t b, int sz, bool& doWrite) -> uint64_t {
+            doWrite = true;
+            uint64_t res = 0;
+            switch (aluOp & 7) {
+                case 0: res = a + b; updateFlagsAdd(a, b, res, sz); break; // ADD
+                case 1: res = a | b; updateFlagsLogic(res, sz); break;     // OR
+                case 2: { uint64_t c = (rflags & 1ULL); res = a + b + c; updateFlagsAdd(a, b + c, res, sz); break; } // ADC
+                case 3: { uint64_t c = (rflags & 1ULL); res = a - b - c; updateFlagsSub(a, b + c, res, sz); break; } // SBB
+                case 4: res = a & b; updateFlagsLogic(res, sz); break;     // AND
+                case 5: res = a - b; updateFlagsSub(a, b, res, sz); break; // SUB
+                case 6: res = a ^ b; updateFlagsLogic(res, sz); break;     // XOR
+                case 7: res = a - b; updateFlagsSub(a, b, res, sz); doWrite = false; break; // CMP
+            }
+            return res & sizeMask(sz);
         };
 
         if (op == 0x90) { // NOP
+            nextRip = rip + pos;
+        } else if (op == 0x99) { // CDQ / CQO
+            if (rexW) regs[2] = (static_cast<int64_t>(regs[0]) < 0) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
+            else regs[2] = (static_cast<int32_t>(regs[0]) < 0) ? 0xFFFFFFFFULL : 0ULL;
+            nextRip = rip + pos;
+        } else if (op == 0xC9) { // LEAVE
+            regs[4] = regs[5];
+            pop64(mod, regs[5]);
             nextRip = rip + pos;
         } else if (op >= 0x50 && op <= 0x57) { // PUSH r64
             uint8_t r = (op - 0x50) | (rexB ? 8 : 0);
@@ -331,115 +486,202 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             uint8_t r = (op - 0x58) | (rexB ? 8 : 0);
             pop64(mod, regs[r]);
             nextRip = rip + pos;
-        } else if (op >= 0xB8 && op <= 0xBF) { // MOV r, imm32/64
-            uint8_t r = (op - 0xB8) | (rexB ? 8 : 0);
-            if (rexW) {
-                uint64_t imm64 = 0;
-                std::memcpy(&imm64, code + pos, 8);
-                pos += 8;
-                regs[r] = imm64;
-            } else {
-                uint32_t imm32 = 0;
-                std::memcpy(&imm32, code + pos, 4);
-                pos += 4;
-                regs[r] = imm32;
-            }
-            nextRip = rip + pos;
-        } else if (op == 0x89 || op == 0x8B || op == 0x8D || op == 0x31 || op == 0x33 || op == 0x85 || op == 0x39 || op == 0x01 || op == 0x29) {
-            uint8_t modrm = code[pos++];
-            uint64_t ea = 0;
-            uint8_t reg = 0;
-            bool isMem = false;
-            decodeModRmAddr(modrm, ea, reg, isMem);
-            nextRip = rip + pos;
-
-            auto readRm = [&]() -> uint64_t {
-                if (!isMem) return rexW ? regs[ea] : (regs[ea] & 0xFFFFFFFFULL);
-                uint64_t v = 0;
-                readMem(mod, ea, &v, rexW ? 8 : 4);
-                return v;
-            };
-            auto writeRm = [&](uint64_t v) {
-                if (!isMem) regs[ea] = rexW ? v : (v & 0xFFFFFFFFULL);
-                else writeMem(mod, ea, &v, rexW ? 8 : 4);
-            };
-
-            if (op == 0x89) { // MOV r/m, r
-                writeRm(regs[reg]);
-            } else if (op == 0x8B) { // MOV r, r/m
-                uint64_t v = readRm();
-                regs[reg] = rexW ? v : (v & 0xFFFFFFFFULL);
-            } else if (op == 0x8D) { // LEA r, m
-                regs[reg] = rexW ? ea : (ea & 0xFFFFFFFFULL);
-            } else if (op == 0x31) { // XOR r/m, r
-                uint64_t r = readRm() ^ (rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL));
-                writeRm(r);
-                updateFlagsLogic64(r);
-            } else if (op == 0x33) { // XOR r, r/m
-                uint64_t r = (rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL)) ^ readRm();
-                regs[reg] = rexW ? r : (r & 0xFFFFFFFFULL);
-                updateFlagsLogic64(r);
-            } else if (op == 0x85) { // TEST r/m, r
-                updateFlagsLogic64(readRm() & (rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL)));
-            } else if (op == 0x39) { // CMP r/m, r
-                uint64_t a = readRm();
-                uint64_t b = rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL);
-                updateFlagsSub64(a, b, a - b);
-            } else if (op == 0x01) { // ADD r/m, r
-                uint64_t r = readRm() + (rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL));
-                writeRm(r);
-                updateFlagsLogic64(r);
-            } else if (op == 0x29) { // SUB r/m, r
-                uint64_t a = readRm();
-                uint64_t b = rexW ? regs[reg] : (regs[reg] & 0xFFFFFFFFULL);
-                uint64_t r = a - b;
-                writeRm(r);
-                updateFlagsSub64(a, b, r);
-            }
-        } else if (op == 0x83 || op == 0x81 || op == 0xC7) {
-            uint8_t modrm = code[pos++];
-            uint64_t ea = 0;
-            uint8_t subop = 0;
-            bool isMem = false;
-            decodeModRmAddr(modrm, ea, subop, isMem);
+        } else if (op == 0x68 || op == 0x6A) { // PUSH imm32/imm8
             int64_t imm = 0;
-            if (op == 0x83) {
-                imm = static_cast<int8_t>(code[pos++]);
-            } else {
-                int32_t i32 = 0;
-                std::memcpy(&i32, code + pos, 4);
-                pos += 4;
-                imm = i32;
+            if (op == 0x6A) imm = static_cast<int8_t>(code[pos++]);
+            else { int32_t i32 = 0; std::memcpy(&i32, code + pos, 4); pos += 4; imm = i32; }
+            push64(mod, static_cast<uint64_t>(imm));
+            nextRip = rip + pos;
+        } else if (op >= 0xB0 && op <= 0xB7) { // MOV r8, imm8
+            uint8_t r = (op - 0xB0) | (rexB ? 8 : 0);
+            writeReg(r, 1, hasRex, code[pos++]);
+            nextRip = rip + pos;
+        } else if (op >= 0xB8 && op <= 0xBF) { // MOV r, imm
+            uint8_t r = (op - 0xB8) | (rexB ? 8 : 0);
+            uint64_t imm = 0;
+            std::memcpy(&imm, code + pos, static_cast<size_t>(opSize));
+            pos += static_cast<size_t>(opSize);
+            writeReg(r, opSize, hasRex, imm);
+            nextRip = rip + pos;
+        } else if ((op & 0xC4) == 0x00 && (op & 7) <= 5) {
+            // Standard ALU group: ADD(00..05), OR(08..0D), ADC(10..15), SBB(18..1D), AND(20..25), SUB(28..2D), XOR(30..35), CMP(38..3D)
+            uint8_t aluOp = (op >> 3) & 7;
+            uint8_t sub = op & 7;
+            int sz = (sub == 0 || sub == 2 || sub == 4) ? 1 : opSize;
+            bool doWrite = true;
+            if (sub == 0 || sub == 1) { // r/m, r
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t res = execAlu(aluOp, readRm(isMem, ea, sz), readReg(reg, sz, hasRex), sz, doWrite);
+                if (doWrite) writeRm(isMem, ea, sz, res);
+            } else if (sub == 2 || sub == 3) { // r, r/m
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t res = execAlu(aluOp, readReg(reg, sz, hasRex), readRm(isMem, ea, sz), sz, doWrite);
+                if (doWrite) writeReg(reg, sz, hasRex, res);
+            } else { // AL/RAX, imm
+                int immSz = (sz == 8) ? 4 : sz;
+                uint64_t imm = 0;
+                if (immSz == 1) imm = code[pos++];
+                else if (immSz == 2) { uint16_t v = 0; std::memcpy(&v, code + pos, 2); pos += 2; imm = v; }
+                else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = static_cast<uint64_t>(static_cast<int64_t>(v)); }
+                uint64_t res = execAlu(aluOp, readReg(0, sz, hasRex), imm, sz, doWrite);
+                if (doWrite) writeReg(0, sz, hasRex, res);
             }
             nextRip = rip + pos;
-            uint64_t cur = 0;
-            if (!isMem) cur = rexW ? regs[ea] : (regs[ea] & 0xFFFFFFFFULL);
-            else readMem(mod, ea, &cur, rexW ? 8 : 4);
-
-            uint64_t res = cur;
-            bool doWrite = true;
-            if (op == 0xC7) {
-                res = static_cast<uint64_t>(imm);
+        } else if (op == 0x80 || op == 0x81 || op == 0x83) { // ALU r/m, imm
+            int sz = (op == 0x80) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
+            decodeModRm(modrm, ea, subop, isMem);
+            uint64_t imm = 0;
+            if (op == 0x80 || op == 0x83) {
+                imm = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(code[pos++])));
             } else {
-                switch (subop & 7) {
-                    case 0: res = cur + static_cast<uint64_t>(imm); updateFlagsLogic64(res); break; // ADD
-                    case 4: res = cur & static_cast<uint64_t>(imm); updateFlagsLogic64(res); break; // AND
-                    case 5: res = cur - static_cast<uint64_t>(imm); updateFlagsSub64(cur, static_cast<uint64_t>(imm), res); break; // SUB
-                    case 7: res = cur - static_cast<uint64_t>(imm); updateFlagsSub64(cur, static_cast<uint64_t>(imm), res); doWrite = false; break; // CMP
-                    default: handled = false; break;
+                int immSz = (sz == 8) ? 4 : sz;
+                if (immSz == 2) { uint16_t v = 0; std::memcpy(&v, code + pos, 2); pos += 2; imm = v; }
+                else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = static_cast<uint64_t>(static_cast<int64_t>(v)); }
+            }
+            bool doWrite = true;
+            uint64_t res = execAlu(subop & 7, readRm(isMem, ea, sz), imm, sz, doWrite);
+            if (doWrite) writeRm(isMem, ea, sz, res);
+            nextRip = rip + pos;
+        } else if (op == 0x84 || op == 0x85) { // TEST r/m, r
+            int sz = (op == 0x84) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+            decodeModRm(modrm, ea, reg, isMem);
+            updateFlagsLogic(readRm(isMem, ea, sz) & readReg(reg, sz, hasRex), sz);
+            nextRip = rip + pos;
+        } else if (op == 0xA8 || op == 0xA9) { // TEST AL/RAX, imm
+            int sz = (op == 0xA8) ? 1 : opSize;
+            int immSz = (sz == 8) ? 4 : sz;
+            uint64_t imm = 0;
+            if (immSz == 1) imm = code[pos++];
+            else if (immSz == 2) { uint16_t v = 0; std::memcpy(&v, code + pos, 2); pos += 2; imm = v; }
+            else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = static_cast<uint64_t>(static_cast<int64_t>(v)); }
+            updateFlagsLogic(readReg(0, sz, hasRex) & imm, sz);
+            nextRip = rip + pos;
+        } else if (op == 0x88 || op == 0x89 || op == 0x8A || op == 0x8B || op == 0x8D || op == 0x63) {
+            int sz = (op == 0x88 || op == 0x8A) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+            decodeModRm(modrm, ea, reg, isMem);
+            if (op == 0x88 || op == 0x89) writeRm(isMem, ea, sz, readReg(reg, sz, hasRex));
+            else if (op == 0x8A || op == 0x8B) writeReg(reg, sz, hasRex, readRm(isMem, ea, sz));
+            else if (op == 0x8D) writeReg(reg, opSize, hasRex, ea); // LEA
+            else if (op == 0x63) { // MOVSXD r64, r/m32
+                int32_t v32 = static_cast<int32_t>(readRm(isMem, ea, 4));
+                writeReg(reg, opSize, hasRex, static_cast<uint64_t>(static_cast<int64_t>(v32)));
+            }
+            nextRip = rip + pos;
+        } else if (op == 0xC6 || op == 0xC7) { // MOV r/m, imm
+            int sz = (op == 0xC6) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
+            decodeModRm(modrm, ea, subop, isMem);
+            int immSz = (sz == 8) ? 4 : sz;
+            uint64_t imm = 0;
+            if (immSz == 1) imm = code[pos++];
+            else if (immSz == 2) { uint16_t v = 0; std::memcpy(&v, code + pos, 2); pos += 2; imm = v; }
+            else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = static_cast<uint64_t>(static_cast<int64_t>(v)); }
+            writeRm(isMem, ea, sz, imm);
+            nextRip = rip + pos;
+        } else if (op == 0xC0 || op == 0xC1 || op == 0xD0 || op == 0xD1 || op == 0xD2 || op == 0xD3) {
+            // Shifts: SHL(4), SHR(5), SAR(7)
+            int sz = (op == 0xC0 || op == 0xD0 || op == 0xD2) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
+            decodeModRm(modrm, ea, subop, isMem);
+            uint8_t cnt = 1;
+            if (op == 0xC0 || op == 0xC1) cnt = code[pos++];
+            else if (op == 0xD2 || op == 0xD3) cnt = static_cast<uint8_t>(regs[1] & 0xFFULL);
+            cnt &= (sz == 8) ? 63U : 31U;
+            uint64_t val = readRm(isMem, ea, sz);
+            uint64_t res = val;
+            switch (subop & 7) {
+                case 4: res = val << cnt; break;
+                case 5: res = val >> cnt; break;
+                case 7: {
+                    int shift = 64 - sz * 8;
+                    int64_t sval = static_cast<int64_t>(val << shift) >> shift;
+                    res = static_cast<uint64_t>(sval >> cnt);
+                    break;
+                }
+                default: handled = false; break;
+            }
+            if (handled) {
+                writeRm(isMem, ea, sz, res);
+                if (cnt > 0) updateFlagsLogic(res, sz);
+            }
+            nextRip = rip + pos;
+        } else if (op == 0x69 || op == 0x6B) { // IMUL r, r/m, imm
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+            decodeModRm(modrm, ea, reg, isMem);
+            int64_t imm = 0;
+            if (op == 0x6B) imm = static_cast<int8_t>(code[pos++]);
+            else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = v; }
+            int64_t a = static_cast<int64_t>(readRm(isMem, ea, opSize));
+            writeReg(reg, opSize, hasRex, static_cast<uint64_t>(a * imm));
+            nextRip = rip + pos;
+        } else if (op == 0xF6 || op == 0xF7) { // TEST/NOT/NEG/MUL/IMUL/DIV
+            int sz = (op == 0xF6) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
+            decodeModRm(modrm, ea, subop, isMem);
+            uint64_t val = readRm(isMem, ea, sz);
+            switch (subop & 7) {
+                case 0: case 1: { // TEST r/m, imm
+                    int immSz = (sz == 8) ? 4 : sz;
+                    uint64_t imm = 0;
+                    if (immSz == 1) imm = code[pos++];
+                    else if (immSz == 2) { uint16_t v = 0; std::memcpy(&v, code + pos, 2); pos += 2; imm = v; }
+                    else { int32_t v = 0; std::memcpy(&v, code + pos, 4); pos += 4; imm = static_cast<uint64_t>(static_cast<int64_t>(v)); }
+                    updateFlagsLogic(val & imm, sz);
+                    break;
+                }
+                case 2: writeRm(isMem, ea, sz, ~val); break; // NOT
+                case 3: { uint64_t r = 0ULL - val; writeRm(isMem, ea, sz, r); updateFlagsSub(0, val, r, sz); break; } // NEG
+                case 4: { // MUL
+                    __uint128_t prod = static_cast<__uint128_t>(readReg(0, sz, hasRex)) * static_cast<__uint128_t>(val);
+                    writeReg(0, sz, hasRex, static_cast<uint64_t>(prod));
+                    if (sz > 1) writeReg(2, sz, hasRex, static_cast<uint64_t>(prod >> (sz * 8)));
+                    break;
+                }
+                default: handled = false; break;
+            }
+            nextRip = rip + pos;
+        } else if (op == 0xA4 || op == 0xA5 || op == 0xAA || op == 0xAB) {
+            // REP MOVS / STOS (critical for CRT0 .bss zeroing and memcpy)
+            int sz = (op == 0xA4 || op == 0xAA) ? 1 : opSize;
+            uint64_t count = (repPrefix == 0xF3) ? regs[1] : 1ULL;
+            uint64_t step = (rflags & 0x400ULL) ? static_cast<uint64_t>(-sz) : static_cast<uint64_t>(sz);
+            if (count > 1048576ULL) count = 1048576ULL;
+            for (uint64_t i = 0; i < count; ++i) {
+                if (op == 0xA4 || op == 0xA5) {
+                    uint64_t v = 0;
+                    if (!readMem(mod, regs[6], &v, static_cast<size_t>(sz))) break;
+                    if (!writeMem(mod, regs[7], &v, static_cast<size_t>(sz))) break;
+                    regs[6] += step;
+                    regs[7] += step;
+                } else {
+                    uint64_t v = regs[0];
+                    if (!writeMem(mod, regs[7], &v, static_cast<size_t>(sz))) break;
+                    regs[7] += step;
                 }
             }
-            if (handled && doWrite) {
-                if (!isMem) regs[ea] = rexW ? res : (res & 0xFFFFFFFFULL);
-                else writeMem(mod, ea, &res, rexW ? 8 : 4);
-            }
+            if (repPrefix == 0xF3) regs[1] = 0;
+            nextRip = rip + pos;
         } else if (op == 0xE8) { // CALL rel32
             int32_t rel = 0;
             std::memcpy(&rel, code + pos, 4);
             pos += 4;
             nextRip = rip + pos;
             push64(mod, nextRip);
-            nextRip = nextRip + static_cast<int64_t>(rel);
+            nextRip += static_cast<int64_t>(rel);
         } else if (op == 0xE9) { // JMP rel32
             int32_t rel = 0;
             std::memcpy(&rel, code + pos, 4);
@@ -455,28 +697,26 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
         } else if (op == 0xC3) { // RET
             uint64_t retAddr = 0;
             if (!pop64(mod, retAddr)) {
+                halted = true;
+                haltReason = "RET pop failed";
                 rep.state = "StackErr";
-                rep.stopReason = "RET pop failed";
+                rep.stopReason = haltReason;
                 break;
             }
             nextRip = retAddr;
-        } else if (op == 0xFF) { // CALL/JMP r/m64 (PLT/GOT)
+        } else if (op == 0xFE || op == 0xFF) { // INC/DEC/CALL/JMP/PUSH r/m
+            int sz = (op == 0xFE) ? 1 : opSize;
             uint8_t modrm = code[pos++];
-            uint64_t ea = 0;
-            uint8_t subop = 0;
-            bool isMem = false;
-            decodeModRmAddr(modrm, ea, subop, isMem);
+            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
+            decodeModRm(modrm, ea, subop, isMem);
             nextRip = rip + pos;
-            uint64_t target = 0;
-            if (!isMem) target = regs[ea];
-            else readMem(mod, ea, &target, 8);
-            if ((subop & 7) == 2) { // CALL
-                push64(mod, nextRip);
-                nextRip = target;
-            } else if ((subop & 7) == 4) { // JMP
-                nextRip = target;
-            } else {
-                handled = false;
+            switch (subop & 7) {
+                case 0: { uint64_t v = readRm(isMem, ea, sz); uint64_t r = v + 1; writeRm(isMem, ea, sz, r); updateFlagsAdd(v, 1, r, sz); break; } // INC
+                case 1: { uint64_t v = readRm(isMem, ea, sz); uint64_t r = v - 1; writeRm(isMem, ea, sz, r); updateFlagsSub(v, 1, r, sz); break; } // DEC
+                case 2: { uint64_t t = readRm(isMem, ea, 8); push64(mod, nextRip); nextRip = t; break; } // CALL
+                case 4: { nextRip = readRm(isMem, ea, 8); break; } // JMP
+                case 6: { push64(mod, readRm(isMem, ea, 8)); break; } // PUSH r/m64
+                default: handled = false; break;
             }
         } else if (op == 0x0F) {
             uint8_t op2 = code[pos++];
@@ -485,10 +725,8 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 nextRip = rip + pos;
             } else if (op2 == 0x1F || (op2 == 0x1E && repPrefix == 0xF3)) { // Multi-byte NOP / ENDBR64
                 uint8_t modrm = code[pos++];
-                uint64_t ea = 0;
-                uint8_t r = 0;
-                bool isMem = false;
-                decodeModRmAddr(modrm, ea, r, isMem);
+                uint64_t ea = 0; uint8_t r = 0; bool isMem = false;
+                decodeModRm(modrm, ea, r, isMem);
                 nextRip = rip + pos;
             } else if (op2 >= 0x80 && op2 <= 0x8F) { // Jcc rel32
                 int32_t rel = 0;
@@ -496,26 +734,85 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 pos += 4;
                 nextRip = rip + pos;
                 if (evalCondition(op2 - 0x80)) nextRip += static_cast<int64_t>(rel);
+            } else if (op2 >= 0x40 && op2 <= 0x4F) { // CMOVcc r, r/m
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                if (evalCondition(op2 - 0x40)) writeReg(reg, opSize, hasRex, readRm(isMem, ea, opSize));
+                nextRip = rip + pos;
+            } else if (op2 >= 0x90 && op2 <= 0x9F) { // SETcc r/m8
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t r = 0; bool isMem = false;
+                decodeModRm(modrm, ea, r, isMem);
+                writeRm(isMem, ea, 1, evalCondition(op2 - 0x90) ? 1ULL : 0ULL);
+                nextRip = rip + pos;
+            } else if (op2 == 0xB6 || op2 == 0xB7 || op2 == 0xBE || op2 == 0xBF) { // MOVZX / MOVSX
+                int srcSz = (op2 == 0xB6 || op2 == 0xBE) ? 1 : 2;
+                bool isSigned = (op2 == 0xBE || op2 == 0xBF);
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t v = readRm(isMem, ea, srcSz);
+                if (isSigned) {
+                    if (srcSz == 1) v = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(v)));
+                    else v = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int16_t>(v)));
+                }
+                writeReg(reg, opSize, hasRex, v);
+                nextRip = rip + pos;
+            } else if (op2 == 0xAF) { // IMUL r, r/m
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                int64_t a = static_cast<int64_t>(readReg(reg, opSize, hasRex));
+                int64_t b = static_cast<int64_t>(readRm(isMem, ea, opSize));
+                writeReg(reg, opSize, hasRex, static_cast<uint64_t>(a * b));
+                nextRip = rip + pos;
+            } else if (op2 == 0x10 || op2 == 0x11 || op2 == 0x28 || op2 == 0x29 || op2 == 0x6F || op2 == 0x7F) {
+                // SSE MOVUPS/MOVAPS/MOVDQA/MOVDQU
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                bool isStore = (op2 == 0x11 || op2 == 0x29 || op2 == 0x7F);
+                if (isStore) {
+                    if (isMem) writeMem(mod, ea, xmm[reg & 15], 16);
+                    else std::memcpy(xmm[ea & 15], xmm[reg & 15], 16);
+                } else {
+                    if (isMem) readMem(mod, ea, xmm[reg & 15], 16);
+                    else std::memcpy(xmm[reg & 15], xmm[ea & 15], 16);
+                }
+                nextRip = rip + pos;
+            } else if (op2 == 0x57 || op2 == 0xEF) { // XORPS / PXOR
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t src[2]{};
+                if (isMem) readMem(mod, ea, src, 16);
+                else std::memcpy(src, xmm[ea & 15], 16);
+                xmm[reg & 15][0] ^= src[0];
+                xmm[reg & 15][1] ^= src[1];
+                nextRip = rip + pos;
             } else {
                 handled = false;
             }
         } else {
-            (void)has66;
             handled = false;
         }
 
         if (!handled) {
-            char buf[196];
+            char buf[200];
             std::snprintf(
                 buf,
                 sizeof(buf),
-                "Unimpl op @0x%llX: %02X %02X %02X %02X",
+                "Unimpl op @0x%llX (insns=%llu): %02X %02X %02X %02X %02X %02X",
                 static_cast<unsigned long long>(rip),
-                code[0], code[1], code[2], code[3]
+                static_cast<unsigned long long>(totalInsns),
+                code[0], code[1], code[2], code[3], code[4], code[5]
             );
+            halted = true;
+            haltReason = buf;
             rep.state = "Paused";
-            rep.stopReason = buf;
-            appendRuntimeLog("[CPU:x86_64] " + rep.stopReason);
+            rep.stopReason = haltReason;
+            appendRuntimeLog("[CPU:x86_64] " + haltReason);
             break;
         }
 
