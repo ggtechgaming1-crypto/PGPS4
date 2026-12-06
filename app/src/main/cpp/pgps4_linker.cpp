@@ -474,10 +474,18 @@ bool loadAndLinkGuestFself(
     uint32_t dynTagCount = 0;
     std::vector<uint64_t> neededModNameOffs;
 
+    std::string firstTags;
     for (size_t off = 0; off + 16 <= dynBytes.size(); off += 16) {
         uint64_t tag = rd64(dynBytes.data(), off);
         uint64_t val = rd64(dynBytes.data(), off + 8);
         if (tag == 0ULL) break;
+        if (dynTagCount < 6) {
+            char tb[48];
+            std::snprintf(tb, sizeof(tb), "0x%llX:0x%llX ",
+                static_cast<unsigned long long>(tag),
+                static_cast<unsigned long long>(val));
+            firstTags += tb;
+        }
         dynTagCount++;
         switch (tag) {
             case 0x61000035ULL: case 5ULL:  strTabOff = val; break;
@@ -603,6 +611,20 @@ bool loadAndLinkGuestFself(
         outMod.hleStubCount
     );
     appendRuntimeLog(logBuf);
+    char diagBuf[320];
+    std::snprintf(
+        diagBuf,
+        sizeof(diagBuf),
+        "[Linker:Diag] Jmp=0x%llX(%llu) Rela=0x%llX(%llu) Sym=0x%llX Str=0x%llX | Tags: %s",
+        static_cast<unsigned long long>(jmpRelOff),
+        static_cast<unsigned long long>(jmpRelSz),
+        static_cast<unsigned long long>(relaOff),
+        static_cast<unsigned long long>(relaSz),
+        static_cast<unsigned long long>(symTabOff),
+        static_cast<unsigned long long>(strTabOff),
+        firstTags.c_str()
+    );
+    appendRuntimeLog(diagBuf);
     return outMod.loaded;
 }
 
