@@ -1,4 +1,5 @@
 #include "pgps4_runtime_core.h"
+#include "pgps4_x86_cpu.h"
 
 #include <jni.h>
 #include <android/native_window_jni.h>
@@ -41,6 +42,7 @@ static std::atomic<bool> gSessionRunning{false};
 static std::thread gSessionThread;
 
 static LoadedGuestModule gActiveModule{};
+static X86GuestCpu gGuestCpu{};
 static HleTelemetry gTelemetry{};
 static SessionPadInput gSessionPad{};
 static void* gDirectMemPool = nullptr;
@@ -65,51 +67,52 @@ static void releaseDirectMemPool() {
 }
 
 static bool initOrbisHleSubsystems(const LoadedGuestModule& mod) {
-    // 1. libkernel Direct Memory (64MB reserved pool for guest video/allocs)
     releaseDirectMemPool();
     const size_t poolBytes = 64ULL * 1024ULL * 1024ULL;
     void* mem = mmap(nullptr, poolBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (mem != MAP_FAILED) {
         gDirectMemPool = mem;
         gDirectMemSize = poolBytes;
-        static_cast<volatile uint32_t*>(mem)[0] = 0x50533448U; // "PS4H"
+        static_cast<volatile uint32_t*>(mem)[0] = 0x50533448U;
         appendRuntimeLog("[HLE:libkernel] sceKernelAllocateDirectMemory(64MB) -> OK");
     } else {
         appendRuntimeLog("[HLE:libkernel] DirectMemory reserve failed, continuing with heap");
     }
 
-    // 2. libSceUserService / libSceSysmodule / libScePad / libSceAudioOut / libSceVideoOut
     appendRuntimeLog("[HLE:libSceUserService] InitialUser=0x10000000 (Player 1)");
     appendRuntimeLog("[HLE:libScePad] scePadOpen(user=0x10000000) -> handle=1 (DualShock 4)");
     appendRuntimeLog("[HLE:libSceAudioOut] sceAudioOutOpen(48000Hz, stereo, 256 samples) -> handle=1");
     appendRuntimeLog("[HLE:libSceVideoOut] sceVideoOutOpen(MAIN) -> handle=1 (Vulkan Swapchain)");
 
-    char bindLine[256];
-    std::snprintf(
-        bindLine,
-        sizeof(bindLine),
-        "[HLE:GnmDriver] Guest Entry=0x%llX | TLS=%lluB | Modules=%zu | HLE=%u known / %u stubs",
-        static_cast<unsigned long long>(mod.entryVaddr),
-        static_cast<unsigned long long>(mod.tlsMemSize),
-        mod.neededModules.size(),
-        mod.hleKnownCount,
-        mod.hleStubCount
-    );
-    appendRuntimeLog(bindLine);
-
-    // Log first few resolved PS4 APIs bound into GOT/PLT
-    size_t logged = 0;
-    for (const auto& slot : mod.importSlots) {
-        if (!slot.isHleKnown) continue;
-        appendRuntimeLog("[HLE:PLT] " + slot.nid + " -> " + slot.resolvedName);
-        if (++logged >= 6) break;
+    bool cpuOk = gGuestCpu.init(mod);
+    X86CpuReport initRep{};
+    if (cpuOk) {
+        initRep = gGuestCpu.runBurst(mod, 256ULL);
+        char cpuLine[220];
+        std::snprintf(
+            cpuLine,
+            sizeof(cpuLine),
+            "[CPU:x86_64] Burst1 -> state=%s | insns=%llu | traps=%llu | RIP=0x%llX",
+            initRep.state.c_str(),
+            static_cast<unsigned long long>(initRep.instructionsExecuted),
+            static_cast<unsigned long long>(initRep.hleTrapsHandled),
+            static_cast<unsigned long long>(initRep.lastRip)
+        );
+        appendRuntimeLog(cpuLine);
+    } else {
+        initRep.state = "InitErr";
+        appendRuntimeLog("[CPU:x86_64] Init failed");
     }
 
     {
         std::lock_guard<std::mutex> lock(gTelemetryMutex);
         gTelemetry = HleTelemetry{};
         gTelemetry.directMemAllocatedBytes = gDirectMemSize;
-        gTelemetry.hleCallsTotal = 6;
+        gTelemetry.hleCallsTotal = 6 + initRep.hleTrapsHandled;
+        gTelemetry.cpuInstructions = initRep.instructionsExecuted;
+        gTelemetry.cpuHleTraps = initRep.hleTrapsHandled;
+        gTelemetry.cpuRip = initRep.lastRip;
+        gTelemetry.cpuState = initRep.state;
         gTelemetry.status = "Booting VideoOut";
     }
     return true;
@@ -336,7 +339,7 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
         colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        colorAtt.stencilStoreOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         colorAtt.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
@@ -397,7 +400,7 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
         VkFenceCreateInfo fCi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
         createFnc(device, &fCi, nullptr, &fence);
 
-        appendRuntimeLog("[VideoOut] Swapchain active (" + std::to_string(extent.width) + "x" + std::to_string(extent.height) + ") -> HLE Flip Loop LIVE");
+        appendRuntimeLog("[VideoOut] Swapchain active (" + std::to_string(extent.width) + "x" + std::to_string(extent.height) + ") -> CPU + HLE Flip LIVE");
         updateTelemetryStatus("LIVE");
 
         float cursorX = 0.5f;
@@ -413,14 +416,16 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
             if (acq == VK_TIMEOUT || acq == VK_NOT_READY) continue;
             if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) break;
 
+            // Step guest x86_64 CPU burst per frame
+            X86CpuReport cpuRep = gGuestCpu.runBurst(gActiveModule, 128ULL);
+
             SessionPadInput pad = snapshotPad();
-            // Apply live DualShock 4 stick + D-pad motion
             float dx = (static_cast<float>(pad.lx) - 128.0f) / 128.0f;
             float dy = (static_cast<float>(pad.ly) - 128.0f) / 128.0f;
-            if ((pad.buttons & 0x0080U) != 0) dx -= 0.8f; // D-Left
-            if ((pad.buttons & 0x0020U) != 0) dx += 0.8f; // D-Right
-            if ((pad.buttons & 0x0010U) != 0) dy -= 0.8f; // D-Up
-            if ((pad.buttons & 0x0040U) != 0) dy += 0.8f; // D-Down
+            if ((pad.buttons & 0x0080U) != 0) dx -= 0.8f;
+            if ((pad.buttons & 0x0020U) != 0) dx += 0.8f;
+            if ((pad.buttons & 0x0010U) != 0) dy -= 0.8f;
+            if ((pad.buttons & 0x0040U) != 0) dy += 0.8f;
             if (std::fabs(dx) > 0.12f) cursorX = std::clamp(cursorX + dx * 0.018f, 0.05f, 0.95f);
             if (std::fabs(dy) > 0.12f) cursorY = std::clamp(cursorY + dy * 0.018f, 0.05f, 0.95f);
             pulse += 0.05f;
@@ -444,7 +449,6 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
             rpBegin.pClearValues = &bg;
             beginRp(cmdBuf, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
 
-            // Top GNM activity bar
             uint32_t barW = std::max(32U, static_cast<uint32_t>((0.5f + 0.45f * std::sin(pulse)) * static_cast<float>(extent.width)));
             VkClearAttachment barAtt{};
             barAtt.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -456,7 +460,6 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
             VkClearRect barRect{{{0, 0}, {barW, std::min(12U, extent.height)}}, 0, 1};
             clearAtts(cmdBuf, 1, &barAtt, 1, &barRect);
 
-            // Interactive DualShock cursor/action indicator
             uint32_t curSz = std::max(36U, std::min(extent.width, extent.height) / 10U);
             int32_t cx = std::clamp(static_cast<int32_t>(cursorX * extent.width) - static_cast<int32_t>(curSz / 2U), 0, static_cast<int32_t>(extent.width > curSz ? extent.width - curSz : 0));
             int32_t cy = std::clamp(static_cast<int32_t>(cursorY * extent.height) - static_cast<int32_t>(curSz / 2U), 0, static_cast<int32_t>(extent.height > curSz ? extent.height - curSz : 0));
@@ -464,14 +467,13 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
             VkClearAttachment curAtt{};
             curAtt.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             curAtt.colorAttachment = 0;
-            // Color shifts with PS4 face buttons (Cross=Blue, Circle=Red, Square=Pink, Triangle=Green)
-            if ((pad.buttons & 0x2000U) != 0) { // Circle
+            if ((pad.buttons & 0x2000U) != 0) {
                 curAtt.clearValue.color.float32[0] = 0.95f; curAtt.clearValue.color.float32[1] = 0.25f; curAtt.clearValue.color.float32[2] = 0.25f;
-            } else if ((pad.buttons & 0x1000U) != 0) { // Triangle
+            } else if ((pad.buttons & 0x1000U) != 0) {
                 curAtt.clearValue.color.float32[0] = 0.20f; curAtt.clearValue.color.float32[1] = 0.90f; curAtt.clearValue.color.float32[2] = 0.45f;
-            } else if ((pad.buttons & 0x8000U) != 0) { // Square
+            } else if ((pad.buttons & 0x8000U) != 0) {
                 curAtt.clearValue.color.float32[0] = 0.90f; curAtt.clearValue.color.float32[1] = 0.35f; curAtt.clearValue.color.float32[2] = 0.80f;
-            } else if ((pad.buttons & 0x4000U) != 0) { // Cross
+            } else if ((pad.buttons & 0x4000U) != 0) {
                 curAtt.clearValue.color.float32[0] = 0.25f; curAtt.clearValue.color.float32[1] = 0.65f; curAtt.clearValue.color.float32[2] = 1.0f;
             } else {
                 curAtt.clearValue.color.float32[0] = 0.15f; curAtt.clearValue.color.float32[1] = 0.78f; curAtt.clearValue.color.float32[2] = 0.90f;
@@ -519,6 +521,10 @@ static void gameSessionWorker(ANativeWindow* nativeWin) {
                 gTelemetry.gnmSubmits = totalFrames;
                 gTelemetry.padReads = totalFrames;
                 gTelemetry.hleCallsTotal += 3;
+                gTelemetry.cpuInstructions = cpuRep.instructionsExecuted;
+                gTelemetry.cpuHleTraps = cpuRep.hleTrapsHandled;
+                gTelemetry.cpuRip = cpuRep.lastRip;
+                gTelemetry.cpuState = cpuRep.state;
                 gTelemetry.activePadMask = pad.buttons;
                 if (dt >= 0.5) {
                     gTelemetry.fps = static_cast<double>(winFrames) / dt;
@@ -559,6 +565,7 @@ static void stopGameSessionInternal() {
     if (gSessionThread.joinable()) {
         gSessionThread.join();
     }
+    gGuestCpu.reset();
     releaseDirectMemPool();
     unloadGuestModule(gActiveModule);
 }
@@ -609,12 +616,12 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeStartGameSession(
     std::snprintf(
         okBuf,
         sizeof(okBuf),
-        "Session:LIVE | PT_LOAD:%u/%u | HLE:%u/%u | Entry:0x%llX",
+        "Session:LIVE | CPU:%s | PT_LOAD:%u/%u | HLE:%u/%u",
+        pgps4::gTelemetry.cpuState.c_str(),
         pgps4::gActiveModule.ptLoadMapped,
         pgps4::gActiveModule.ptLoadTotal,
         pgps4::gActiveModule.hleKnownCount,
-        pgps4::gActiveModule.hleKnownCount + pgps4::gActiveModule.hleStubCount,
-        static_cast<unsigned long long>(pgps4::gActiveModule.entryVaddr)
+        pgps4::gActiveModule.hleKnownCount + pgps4::gActiveModule.hleStubCount
     );
     return env->NewStringUTF(okBuf);
 }
@@ -622,7 +629,7 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeStartGameSession(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeStopGameSession(JNIEnv* env, jobject /* thiz */) {
     pgps4::stopGameSessionInternal();
-    pgps4::appendRuntimeLog("[Boot] Game session stopped and guest arena released.");
+    pgps4::appendRuntimeLog("[Boot] Game session stopped, CPU reset, and guest arena released.");
     return env->NewStringUTF("Session:Stopped");
 }
 
@@ -633,17 +640,17 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeGetGameSessionStatus(JNIEnv* env
         std::lock_guard<std::mutex> lock(pgps4::gTelemetryMutex);
         snap = pgps4::gTelemetry;
     }
-    char out[256];
+    char out[280];
     std::snprintf(
         out,
         sizeof(out),
-        "%s | %.1f FPS | Flips:%llu | HLE:%llu | Pad:0x%08X | DMem:%lluMB",
+        "%s | %.1f FPS | CPU:%s (Insns:%llu Traps:%llu) | Flips:%llu",
         snap.status.c_str(),
         snap.fps,
-        static_cast<unsigned long long>(snap.videoFlips),
-        static_cast<unsigned long long>(snap.hleCallsTotal),
-        snap.activePadMask,
-        static_cast<unsigned long long>(snap.directMemAllocatedBytes / (1024ULL * 1024ULL))
+        snap.cpuState.c_str(),
+        static_cast<unsigned long long>(snap.cpuInstructions),
+        static_cast<unsigned long long>(snap.cpuHleTraps),
+        static_cast<unsigned long long>(snap.videoFlips)
     );
     return env->NewStringUTF(out);
 }

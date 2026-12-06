@@ -9,6 +9,7 @@ add_library(
     pgps4_gpu_shader.cpp
     pgps4_fself_loader.cpp
     pgps4_linker.cpp
+    pgps4_x86_cpu.cpp
     pgps4_hle_runtime.cpp
 )
 

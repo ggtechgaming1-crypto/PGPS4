@@ -50,8 +50,12 @@ struct HleTelemetry {
     uint64_t padReads = 0;
     uint64_t audioWrites = 0;
     uint64_t directMemAllocatedBytes = 0;
+    uint64_t cpuInstructions = 0;
+    uint64_t cpuHleTraps = 0;
+    uint64_t cpuRip = 0;
     uint32_t activePadMask = 0;
     double fps = 0.0;
+    std::string cpuState = "Idle";
     std::string status = "Idle";
 };
 
