@@ -89,6 +89,13 @@ class MainActivity : ComponentActivity() {
     private var nativePadPacketState = mutableStateOf("NativePad:Idle")
     private var selectedTreeUri: Uri? = null
 
+    // Full-screen GamePlay session states
+    private var playingBinState = mutableStateOf<Ps4BinaryInfo?>(null)
+    private var gameSessionStatusState = mutableStateOf("Initializing...")
+    private var gameSessionLogState = mutableStateOf("Boot log pending...")
+    private var fexBridgeNoteState = mutableStateOf("FEX CPU Bridge: Idle")
+    private var touchOverlayMask = 0
+
     @Volatile
     private var activeRenderSurface: Surface? = null
 
@@ -102,21 +109,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val pkgPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {
+    private val sessionPollRunnable = object : Runnable {
+        override fun run() {
+            if (playingBinState.value != null) {
+                gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
+                gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                fexBridgeNoteState.value = GameBootManager.getFexBridgeNote()
+                mainHandler.postDelayed(this, 400L)
             }
+        }
+    }
+
+    private val pkgPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             importPkgFile(uri)
         }
     }
 
-    private val sprxPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
+    private val sprxPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null && hasStoragePermission()) {
             Thread {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
@@ -133,35 +144,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val binaryInspectorLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
+    private val binaryInspectorLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             Thread {
                 val info = Ps4ElfInspector.inspectUri(contentResolver, uri)
                 runOnUiThread {
                     inspectedBinState.value = info
                     matchedNidsState.value = emptyList()
-                    elfLoaderResultState.value = "Inspect URI mode (select game folder via Folder for mmap + NID scan)"
-                    Toast.makeText(
-                        this,
-                        "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs)",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    elfLoaderResultState.value = "Inspect URI mode (use Folder to play local eboot.bin)"
+                    Toast.makeText(this, "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs)", Toast.LENGTH_SHORT).show()
                 }
             }.start()
         }
     }
 
-    private val gameFolderLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri: Uri? ->
+    private val gameFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
         if (treeUri != null) {
             try {
-                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                contentResolver.takePersistableUriPermission(treeUri, flags)
-            } catch (_: Exception) {
-            }
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
             selectedTreeUri = treeUri
             val label = resolveTreeUriToFile(treeUri)?.absolutePath ?: (treeUri.lastPathSegment ?: "Selected Game Folder")
             selectedFolderLabelState.value = label
@@ -173,9 +177,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val fexBinPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
+    private val fexBinPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null && hasStoragePermission()) {
             Thread {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
@@ -191,9 +193,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val rootfsFolderLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { treeUri: Uri? ->
+    private val rootfsFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
         if (treeUri != null && hasStoragePermission()) {
             Thread {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
@@ -213,10 +213,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("pgps4_prefs", Context.MODE_PRIVATE)
         prefs.getString("selected_tree_uri", null)?.let { saved ->
-            try {
-                selectedTreeUri = Uri.parse(saved)
-            } catch (_: Exception) {
-            }
+            try { selectedTreeUri = Uri.parse(saved) } catch (_: Exception) {}
         }
         prefs.getString("selected_folder_label", null)?.let { savedLabel ->
             selectedFolderLabelState.value = savedLabel
@@ -231,10 +228,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
+                val playingBin = playingBinState.value
                 if (!hasPermissionState.value) {
                     StoragePermissionGateScreen(
                         onGrantClick = { requestStoragePermission() },
                         onRecheckClick = { refreshPermissionAndFiles() }
+                    )
+                } else if (playingBin != null) {
+                    GamePlayScreen(
+                        gameTitle = playingBin.sfoTitle ?: playingBin.sfoTitleId ?: playingBin.name,
+                        sessionStatus = gameSessionStatusState.value,
+                        fexBridgeNote = fexBridgeNoteState.value,
+                        sessionLog = gameSessionLogState.value,
+                        onSurfaceReady = { surf -> launchGameOnSurface(playingBin, surf) },
+                        onSurfaceDestroyed = { stopGameSurfaceOnly() },
+                        onTouchMaskChange = { maskBit, held -> updateTouchOverlayMask(maskBit, held) },
+                        onExitClick = { exitGameSession() }
                     )
                 } else {
                     Pgps4HomeScreen(
@@ -283,6 +292,7 @@ class MainActivity : ComponentActivity() {
                             syncControllerToNative(DualShockInputMapper.toggleVirtualButton(controllerState.value, btn))
                         },
                         onClearPadButtons = {
+                            touchOverlayMask = 0
                             syncControllerToNative(DualShockInputMapper.clearVirtualButtons(controllerState.value))
                         },
                         pkgItems = pkgItemsState.value,
@@ -294,9 +304,10 @@ class MainActivity : ComponentActivity() {
                         onSelectPkg = { pkg -> selectedPkgState.value = pkg },
                         onSelectBin = { bin ->
                             inspectedBinState.value = bin
-                            elfLoaderResultState.value = "Ready for Guest Loader dry-run"
+                            elfLoaderResultState.value = "Ready to Play or Load FSELF"
                             scanSelectedBinaryNids(bin)
                         },
+                        onPlaySelectedGame = { enterGamePlayMode() },
                         onRunGuestLoaderDryRun = { runGuestElfDryRun() },
                         onPickElfClick = { binaryInspectorLauncher.launch(arrayOf("*/*")) },
                         onImportSprxClick = { sprxPickerLauncher.launch(arrayOf("*/*")) },
@@ -327,18 +338,89 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshHardwareInfo()
-        refreshPermissionAndFiles()
+        if (playingBinState.value == null) {
+            refreshHardwareInfo()
+            refreshPermissionAndFiles()
+        }
     }
 
     override fun onPause() {
         stopVulkanRenderLoop()
+        if (playingBinState.value != null) {
+            stopGameSurfaceOnly()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
         stopVulkanRenderLoop()
+        mainHandler.removeCallbacks(sessionPollRunnable)
+        GameBootManager.stopSession()
         super.onDestroy()
+    }
+
+    private fun enterGamePlayMode() {
+        val bin = inspectedBinState.value
+        if (bin == null || bin.filePath == null) {
+            Toast.makeText(this, "Pehle Folder se koi unpacked PS4 game (eboot.bin) select karo", Toast.LENGTH_LONG).show()
+            return
+        }
+        stopVulkanRenderLoop()
+        touchOverlayMask = 0
+        gameSessionStatusState.value = "Loading FSELF & Linking Orbis HLE..."
+        gameSessionLogState.value = "[Boot] Preparing ${bin.sfoTitle ?: bin.name}..."
+        fexBridgeNoteState.value = "FEX CPU Bridge: Checking..."
+        playingBinState.value = bin
+    }
+
+    private fun launchGameOnSurface(bin: Ps4BinaryInfo, surface: Surface) {
+        if (!surface.isValid) return
+        Thread {
+            val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+            val res = GameBootManager.startSession(bin, rootDir, filesDir, surface)
+            runOnUiThread {
+                if (playingBinState.value == null) {
+                    GameBootManager.stopSession()
+                    return@runOnUiThread
+                }
+                res.fold(
+                    onSuccess = { info ->
+                        gameSessionStatusState.value = info.bootSummary
+                        fexBridgeNoteState.value = info.fexBridgeNote
+                        gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                        mainHandler.removeCallbacks(sessionPollRunnable)
+                        mainHandler.postDelayed(sessionPollRunnable, 350L)
+                    },
+                    onFailure = { err ->
+                        gameSessionStatusState.value = "Boot Failed: ${err.message}"
+                        gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                        Toast.makeText(this, "Boot failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
+        }.start()
+    }
+
+    private fun stopGameSurfaceOnly() {
+        mainHandler.removeCallbacks(sessionPollRunnable)
+        GameBootManager.stopSession()
+    }
+
+    private fun exitGameSession() {
+        mainHandler.removeCallbacks(sessionPollRunnable)
+        touchOverlayMask = 0
+        GameBootManager.stopSession()
+        playingBinState.value = null
+        syncControllerToNative(controllerState.value)
+    }
+
+    private fun updateTouchOverlayMask(maskBit: Int, held: Boolean) {
+        touchOverlayMask = if (held) {
+            touchOverlayMask or maskBit
+        } else {
+            touchOverlayMask and maskBit.inv()
+        }
+        syncControllerToNative(controllerState.value)
     }
 
     private fun resolveTreeUriToFile(treeUri: Uri?): File? {
@@ -364,22 +446,30 @@ class MainActivity : ComponentActivity() {
 
     private fun syncControllerToNative(state: DualShockState) {
         controllerState.value = state
-        val mask = state.pressedButtons.fold(0) { acc, b -> acc or DualShockInputMapper.orbisMaskForButton(b) }
+        val hwMask = state.pressedButtons.fold(0) { acc, b -> acc or DualShockInputMapper.orbisMaskForButton(b) }
+        val combinedMask = hwMask or touchOverlayMask
         val lxB = ((state.lx * 127f) + 128f).toInt().coerceIn(0, 255)
         val lyB = ((state.ly * 127f) + 128f).toInt().coerceIn(0, 255)
         val rxB = ((state.rx * 127f) + 128f).toInt().coerceIn(0, 255)
         val ryB = ((state.ry * 127f) + 128f).toInt().coerceIn(0, 255)
-        val l2B = (state.l2 * 255f).toInt().coerceIn(0, 255)
-        val r2B = (state.r2 * 255f).toInt().coerceIn(0, 255)
-        NativeRuntimeBridge.updatePadState(mask, lxB, lyB, rxB, ryB, l2B, r2B)
+        val l2B = maxOf((state.l2 * 255f).toInt().coerceIn(0, 255), if ((touchOverlayMask and OrbisTouchMasks.L2) != 0) 255 else 0)
+        val r2B = maxOf((state.r2 * 255f).toInt().coerceIn(0, 255), if ((touchOverlayMask and OrbisTouchMasks.R2) != 0) 255 else 0)
+        NativeRuntimeBridge.updatePadState(combinedMask, lxB, lyB, rxB, ryB, l2B, r2B)
+        NativeRuntimeBridge.pushSessionPad(combinedMask, lxB, lyB, rxB, ryB, l2B, r2B)
         nativePadPacketState.value = NativeRuntimeBridge.readPadState()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (playingBinState.value != null && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) exitGameSession()
+            return true
+        }
         val updated = DualShockInputMapper.applyKeyEvent(controllerState.value, event)
         if (updated != null) {
             syncControllerToNative(updated)
-            if (activeTabState.value == "pad" && event.keyCode != KeyEvent.KEYCODE_BACK) return true
+            if ((activeTabState.value == "pad" || playingBinState.value != null) && event.keyCode != KeyEvent.KEYCODE_BACK) {
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
@@ -388,7 +478,7 @@ class MainActivity : ComponentActivity() {
         val updated = DualShockInputMapper.applyMotionEvent(controllerState.value, ev)
         if (updated != null) {
             syncControllerToNative(updated)
-            if (activeTabState.value == "pad") return true
+            if (activeTabState.value == "pad" || playingBinState.value != null) return true
         }
         return super.dispatchGenericMotionEvent(ev)
     }
@@ -874,8 +964,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
         return found
     }
 
@@ -888,11 +977,7 @@ class MainActivity : ComponentActivity() {
         val defaultPkgs = File(rootDir, "pkg").let { d ->
             if (d.exists()) d.listFiles()?.filter { it.isFile }?.map { PkgInspector.inspectFile(it) } ?: emptyList() else emptyList()
         }
-        val folderPkgs = if (selectedDir != null) {
-            inspectPkgFilesInDir(selectedDir)
-        } else {
-            inspectSelectedTreePkgFiles(selectedTreeUri)
-        }
+        val folderPkgs = if (selectedDir != null) inspectPkgFilesInDir(selectedDir) else inspectSelectedTreePkgFiles(selectedTreeUri)
         val combinedPkgs = (defaultPkgs + folderPkgs)
             .distinctBy { it.filePath ?: it.name }
             .sortedBy { it.name.lowercase() }
@@ -919,7 +1004,7 @@ class MainActivity : ComponentActivity() {
         }
         if (nextBin != null && nextBin.filePath != currentBinPath) {
             inspectedBinState.value = nextBin
-            elfLoaderResultState.value = "Ready for Guest Loader dry-run"
+            elfLoaderResultState.value = "Ready to Play or Load FSELF"
             scanSelectedBinaryNids(nextBin)
         }
     }
@@ -1058,6 +1143,7 @@ private fun Pgps4HomeScreen(
     elfLoaderResult: String,
     onSelectPkg: (PkgInfo) -> Unit,
     onSelectBin: (Ps4BinaryInfo) -> Unit,
+    onPlaySelectedGame: () -> Unit,
     onRunGuestLoaderDryRun: () -> Unit,
     onPickElfClick: () -> Unit,
     onImportSprxClick: () -> Unit,
@@ -1346,14 +1432,15 @@ private fun Pgps4HomeScreen(
                     }
 
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (inspectedBin != null && inspectedBin.filePath != null) {
+                            Button(onClick = onPlaySelectedGame) { Text("Play Game") }
+                            Button(onClick = onRunGuestLoaderDryRun) { Text("Load FSELF") }
+                        }
+                        Button(onClick = onSelectFolderClick) { Text("Folder") }
                         Button(onClick = onImportPkgClick) { Text("Import PKG") }
                         Button(onClick = onPickElfClick) { Text("Inspect ELF/SELF") }
-                        Button(onClick = onSelectFolderClick) { Text("Folder") }
                         Button(onClick = { gamesSubView = if (gamesSubView == "nids") "list" else "nids" }) {
                             Text(if (gamesSubView == "nids") "Hide NIDs" else "Orbis NIDs")
-                        }
-                        if (inspectedBin != null && inspectedBin.filePath != null) {
-                            Button(onClick = onRunGuestLoaderDryRun) { Text("Load FSELF") }
                         }
                         if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
                             Button(onClick = { gamesSubView = if (gamesSubView == "segs") "list" else "segs" }) {

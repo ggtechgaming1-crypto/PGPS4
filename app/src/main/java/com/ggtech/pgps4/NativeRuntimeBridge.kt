@@ -59,6 +59,31 @@ object NativeRuntimeBridge {
         return try { nativeLoadFselfFull(path) } catch (t: Throwable) { "FSELF-Loader:Err(${t.javaClass.simpleName})" }
     }
 
+    fun startGameSession(ebootPath: String, sessionDir: String, surface: Surface): String {
+        if (!loaded) return "SessionErr:NativeNotLoaded"
+        return try { nativeStartGameSession(ebootPath, sessionDir, surface) } catch (t: Throwable) { "SessionErr:${t.javaClass.simpleName}" }
+    }
+
+    fun stopGameSession(): String {
+        if (!loaded) return "Session:NativeNotLoaded"
+        return try { nativeStopGameSession() } catch (t: Throwable) { "Session:Err(${t.javaClass.simpleName})" }
+    }
+
+    fun getGameSessionStatus(): String {
+        if (!loaded) return "Session:NativeNotLoaded"
+        return try { nativeGetGameSessionStatus() } catch (t: Throwable) { "Session:Err(${t.javaClass.simpleName})" }
+    }
+
+    fun getGameSessionLog(): String {
+        if (!loaded) return "Runtime log unavailable."
+        return try { nativeGetGameSessionLog() } catch (t: Throwable) { "LogErr:${t.javaClass.simpleName}" }
+    }
+
+    fun pushSessionPad(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int) {
+        if (!loaded) return
+        try { nativePushSessionPad(buttons, lx, ly, rx, ry, l2, r2) } catch (_: Throwable) {}
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try { nativeCheckExecutable(path) } catch (t: Throwable) { "Native:Err(${t.javaClass.simpleName})" }
@@ -133,6 +158,11 @@ object NativeRuntimeBridge {
     private external fun nativeRunGcnShaderDecoderTest(): String
     private external fun nativeRunVulkanGraphicsTriangleTest(surface: Surface): String
     private external fun nativeLoadFselfFull(path: String): String
+    private external fun nativeStartGameSession(ebootPath: String, sessionDir: String, surface: Surface): String
+    private external fun nativeStopGameSession(): String
+    private external fun nativeGetGameSessionStatus(): String
+    private external fun nativeGetGameSessionLog(): String
+    private external fun nativePushSessionPad(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int)
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String

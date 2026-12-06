@@ -8,6 +8,8 @@ add_library(
     pgps4_hle_core.cpp
     pgps4_gpu_shader.cpp
     pgps4_fself_loader.cpp
+    pgps4_linker.cpp
+    pgps4_hle_runtime.cpp
 )
 
 find_library(
