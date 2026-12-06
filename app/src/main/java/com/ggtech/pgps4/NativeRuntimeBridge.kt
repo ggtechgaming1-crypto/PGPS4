@@ -77,6 +77,41 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun runVulkanMemoryBench(): String {
+        if (!loaded) return "VRAMBench:NativeNotLoaded"
+        return try {
+            nativeRunVulkanMemoryBench()
+        } catch (t: Throwable) {
+            "VRAMBench:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun mapGuestElfDryRun(path: String): String {
+        if (!loaded) return "GuestLoader:NativeNotLoaded"
+        return try {
+            nativeMapGuestElfDryRun(path)
+        } catch (t: Throwable) {
+            "GuestLoader:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun updatePadState(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int) {
+        if (!loaded) return
+        try {
+            nativeUpdatePadState(buttons, lx, ly, rx, ry, l2, r2)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun readPadState(): String {
+        if (!loaded) return "NativePad:NotLoaded"
+        return try {
+            nativeReadPadState()
+        } catch (t: Throwable) {
+            "NativePad:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     fun startVulkanLoop(surface: Surface): String {
         if (!loaded) return "Loop:NativeNotLoaded"
         return try {
@@ -120,6 +155,10 @@ object NativeRuntimeBridge {
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String
     private external fun nativeInspectVulkanPs4Compat(): String
+    private external fun nativeRunVulkanMemoryBench(): String
+    private external fun nativeMapGuestElfDryRun(path: String): String
+    private external fun nativeUpdatePadState(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int)
+    private external fun nativeReadPadState(): String
     private external fun nativeStartVulkanLoop(surface: Surface): String
     private external fun nativeStopVulkanLoop(): String
     private external fun nativeGetVulkanLoopStats(): String

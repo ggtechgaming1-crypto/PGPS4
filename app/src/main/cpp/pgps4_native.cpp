@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,12 +25,26 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
-// Global state for continuous Vulkan render loop
+// Global state for continuous Vulkan RenderPass loop
 static std::mutex gRenderLifecycleMutex;
 static std::mutex gRenderStatsMutex;
 static std::atomic<bool> gRenderRunning{false};
 static std::thread gRenderThread;
 static std::string gRenderStats = "Loop:Idle";
+
+// Native OrbisPad shared state (PS4 libScePad wire format)
+struct NativeOrbisPadPacket {
+    uint32_t buttons = 0;
+    uint8_t lx = 128;
+    uint8_t ly = 128;
+    uint8_t rx = 128;
+    uint8_t ry = 128;
+    uint8_t l2 = 0;
+    uint8_t r2 = 0;
+    uint64_t packetCount = 0;
+};
+static std::mutex gPadMutex;
+static NativeOrbisPadPacket gPadState{};
 
 static void setRenderStats(const std::string& text) {
     std::lock_guard<std::mutex> lock(gRenderStatsMutex);
@@ -148,6 +163,20 @@ static bool tryHighVaHint(uintptr_t hintAddr, size_t pageSize) {
     return highOk;
 }
 
+static uint32_t findVkMemoryType(
+    const VkPhysicalDeviceMemoryProperties& memProps,
+    uint32_t typeBits,
+    VkMemoryPropertyFlags requiredFlags
+) {
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((typeBits & (1U << i)) != 0 &&
+            (memProps.memoryTypes[i].propertyFlags & requiredFlags) == requiredFlags) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
 static void vulkanLoopWorker(ANativeWindow* nativeWin) {
     void* vkLib = dlopen("libvulkan.so", RTLD_NOW);
     if (!vkLib) {
@@ -174,7 +203,7 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "PGPS4-Loop";
+    appInfo.pApplicationName = "PGPS4-RenderPassLoop";
     appInfo.apiVersion = VK_API_VERSION_1_1;
 
     VkInstanceCreateInfo instCi{};
@@ -207,6 +236,9 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    VkRenderPass renderPass = VK_NULL_HANDLE;
+    std::vector<VkImageView> imageViews;
+    std::vector<VkFramebuffer> framebuffers;
     VkCommandPool cmdPool = VK_NULL_HANDLE;
     VkSemaphore imgAvailSem = VK_NULL_HANDLE;
     VkSemaphore renderDoneSem = VK_NULL_HANDLE;
@@ -215,6 +247,9 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
     PFN_vkDestroyDevice destroyDev = nullptr;
     PFN_vkDeviceWaitIdle devWaitIdle = nullptr;
     PFN_vkDestroySwapchainKHR destroySwapchain = nullptr;
+    PFN_vkDestroyImageView destroyImageView = nullptr;
+    PFN_vkDestroyRenderPass destroyRenderPass = nullptr;
+    PFN_vkDestroyFramebuffer destroyFramebuffer = nullptr;
     PFN_vkDestroyCommandPool destroyCmdPool = nullptr;
     PFN_vkDestroySemaphore destroySem = nullptr;
     PFN_vkDestroyFence destroyFence = nullptr;
@@ -265,10 +300,6 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
 
         VkSurfaceCapabilitiesKHR caps{};
         getSurfCaps(physDev, surface, &caps);
-        if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0) {
-            setRenderStats("LoopErr:NoTransferDst");
-            break;
-        }
 
         uint32_t fmtCount = 0;
         getSurfFormats(physDev, surface, &fmtCount, nullptr);
@@ -320,6 +351,12 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         auto createSwap = reinterpret_cast<PFN_vkCreateSwapchainKHR>(getDevProc(device, "vkCreateSwapchainKHR"));
         destroySwapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(getDevProc(device, "vkDestroySwapchainKHR"));
         auto getSwapImages = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(getDevProc(device, "vkGetSwapchainImagesKHR"));
+        auto createImageView = reinterpret_cast<PFN_vkCreateImageView>(getDevProc(device, "vkCreateImageView"));
+        destroyImageView = reinterpret_cast<PFN_vkDestroyImageView>(getDevProc(device, "vkDestroyImageView"));
+        auto createRenderPass = reinterpret_cast<PFN_vkCreateRenderPass>(getDevProc(device, "vkCreateRenderPass"));
+        destroyRenderPass = reinterpret_cast<PFN_vkDestroyRenderPass>(getDevProc(device, "vkDestroyRenderPass"));
+        auto createFramebuffer = reinterpret_cast<PFN_vkCreateFramebuffer>(getDevProc(device, "vkCreateFramebuffer"));
+        destroyFramebuffer = reinterpret_cast<PFN_vkDestroyFramebuffer>(getDevProc(device, "vkDestroyFramebuffer"));
         auto acquireImg = reinterpret_cast<PFN_vkAcquireNextImageKHR>(getDevProc(device, "vkAcquireNextImageKHR"));
         auto queuePresent = reinterpret_cast<PFN_vkQueuePresentKHR>(getDevProc(device, "vkQueuePresentKHR"));
         auto createPool = reinterpret_cast<PFN_vkCreateCommandPool>(getDevProc(device, "vkCreateCommandPool"));
@@ -328,8 +365,9 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         auto resetCmd = reinterpret_cast<PFN_vkResetCommandBuffer>(getDevProc(device, "vkResetCommandBuffer"));
         auto beginCmd = reinterpret_cast<PFN_vkBeginCommandBuffer>(getDevProc(device, "vkBeginCommandBuffer"));
         auto endCmd = reinterpret_cast<PFN_vkEndCommandBuffer>(getDevProc(device, "vkEndCommandBuffer"));
-        auto cmdBarrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(getDevProc(device, "vkCmdPipelineBarrier"));
-        auto cmdClear = reinterpret_cast<PFN_vkCmdClearColorImage>(getDevProc(device, "vkCmdClearColorImage"));
+        auto beginRp = reinterpret_cast<PFN_vkCmdBeginRenderPass>(getDevProc(device, "vkCmdBeginRenderPass"));
+        auto clearAtts = reinterpret_cast<PFN_vkCmdClearAttachments>(getDevProc(device, "vkCmdClearAttachments"));
+        auto endRp = reinterpret_cast<PFN_vkCmdEndRenderPass>(getDevProc(device, "vkCmdEndRenderPass"));
         auto queueSubmit = reinterpret_cast<PFN_vkQueueSubmit>(getDevProc(device, "vkQueueSubmit"));
         auto createSem = reinterpret_cast<PFN_vkCreateSemaphore>(getDevProc(device, "vkCreateSemaphore"));
         destroySem = reinterpret_cast<PFN_vkDestroySemaphore>(getDevProc(device, "vkDestroySemaphore"));
@@ -338,9 +376,10 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         auto waitFnc = reinterpret_cast<PFN_vkWaitForFences>(getDevProc(device, "vkWaitForFences"));
         auto resetFnc = reinterpret_cast<PFN_vkResetFences>(getDevProc(device, "vkResetFences"));
 
-        if (!getDevQueue || !createSwap || !getSwapImages || !acquireImg || !queuePresent ||
-            !createPool || !allocCmd || !resetCmd || !beginCmd || !endCmd || !cmdBarrier ||
-            !cmdClear || !queueSubmit || !createSem || !createFnc || !waitFnc || !resetFnc) {
+        if (!getDevQueue || !createSwap || !getSwapImages || !createImageView || !createRenderPass ||
+            !createFramebuffer || !acquireImg || !queuePresent || !createPool || !allocCmd ||
+            !resetCmd || !beginCmd || !endCmd || !beginRp || !clearAtts || !endRp ||
+            !queueSubmit || !createSem || !createFnc || !waitFnc || !resetFnc) {
             setRenderStats("LoopErr:MissingDeviceProcs");
             break;
         }
@@ -368,7 +407,7 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         scCi.imageColorSpace = chosenFmt.colorSpace;
         scCi.imageExtent = extent;
         scCi.imageArrayLayers = 1;
-        scCi.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        scCi.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         scCi.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         scCi.preTransform = caps.currentTransform;
         scCi.compositeAlpha = compAlpha;
@@ -384,6 +423,86 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         getSwapImages(device, swapchain, &actualImgs, nullptr);
         std::vector<VkImage> swapImages(actualImgs);
         if (actualImgs > 0) getSwapImages(device, swapchain, &actualImgs, swapImages.data());
+
+        // Create real VkRenderPass
+        VkAttachmentDescription colorAtt{};
+        colorAtt.format = chosenFmt.format;
+        colorAtt.samples = VK_SAMPLE_COUNT_1_BIT;
+        colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAtt.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        colorAtt.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        colorAtt.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        colorAtt.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+        VkAttachmentReference colorRef{};
+        colorRef.attachment = 0;
+        colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &colorRef;
+
+        VkSubpassDependency dep{};
+        dep.srcSubpass = VK_SUBPASS_EXTERNAL;
+        dep.dstSubpass = 0;
+        dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep.srcAccessMask = 0;
+        dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+        VkRenderPassCreateInfo rpCi{};
+        rpCi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rpCi.attachmentCount = 1;
+        rpCi.pAttachments = &colorAtt;
+        rpCi.subpassCount = 1;
+        rpCi.pSubpasses = &subpass;
+        rpCi.dependencyCount = 1;
+        rpCi.pDependencies = &dep;
+
+        if (createRenderPass(device, &rpCi, nullptr, &renderPass) != VK_SUCCESS || renderPass == VK_NULL_HANDLE) {
+            setRenderStats("LoopErr:RenderPass");
+            break;
+        }
+
+        // Create VkImageView + VkFramebuffer per swapchain image
+        bool fbOk = true;
+        imageViews.resize(actualImgs, VK_NULL_HANDLE);
+        framebuffers.resize(actualImgs, VK_NULL_HANDLE);
+        for (uint32_t i = 0; i < actualImgs; ++i) {
+            VkImageViewCreateInfo ivCi{};
+            ivCi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            ivCi.image = swapImages[i];
+            ivCi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivCi.format = chosenFmt.format;
+            ivCi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            ivCi.subresourceRange.baseMipLevel = 0;
+            ivCi.subresourceRange.levelCount = 1;
+            ivCi.subresourceRange.baseArrayLayer = 0;
+            ivCi.subresourceRange.layerCount = 1;
+            if (createImageView(device, &ivCi, nullptr, &imageViews[i]) != VK_SUCCESS) {
+                fbOk = false;
+                break;
+            }
+
+            VkFramebufferCreateInfo fbCi{};
+            fbCi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fbCi.renderPass = renderPass;
+            fbCi.attachmentCount = 1;
+            fbCi.pAttachments = &imageViews[i];
+            fbCi.width = extent.width;
+            fbCi.height = extent.height;
+            fbCi.layers = 1;
+            if (createFramebuffer(device, &fbCi, nullptr, &framebuffers[i]) != VK_SUCCESS) {
+                fbOk = false;
+                break;
+            }
+        }
+        if (!fbOk) {
+            setRenderStats("LoopErr:Framebuffer");
+            break;
+        }
 
         VkCommandPoolCreateInfo poolCi{};
         poolCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -412,22 +531,14 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
 
         VkFenceCreateInfo fenceCi{};
         fenceCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceCi.flags = 0;
         createFnc(device, &fenceCi, nullptr, &fence);
-
-        VkImageSubresourceRange range{};
-        range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        range.baseMipLevel = 0;
-        range.levelCount = 1;
-        range.baseArrayLayer = 0;
-        range.layerCount = 1;
 
         uint64_t totalFrames = 0;
         uint64_t windowFrames = 0;
         auto windowStart = std::chrono::steady_clock::now();
         float phase = 0.0f;
 
-        setRenderStats("Loop:Running (" + std::to_string(extent.width) + "x" + std::to_string(extent.height) + ")");
+        setRenderStats("RenderPass:Running (" + std::to_string(extent.width) + "x" + std::to_string(extent.height) + ")");
 
         while (gRenderRunning.load()) {
             uint32_t imgIdx = 0;
@@ -445,40 +556,51 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
             beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             beginCmd(cmdBuf, &beginInfo);
 
-            VkImageMemoryBarrier toClear{};
-            toClear.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            toClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            toClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toClear.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toClear.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toClear.image = swapImages[imgIdx];
-            toClear.subresourceRange = range;
-            toClear.srcAccessMask = 0;
-            toClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            cmdBarrier(cmdBuf, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toClear);
+            phase += 0.05f;
+            VkClearValue bgClear{};
+            bgClear.color.float32[0] = 0.06f;
+            bgClear.color.float32[1] = 0.11f;
+            bgClear.color.float32[2] = 0.18f;
+            bgClear.color.float32[3] = 1.0f;
 
-            phase += 0.045f;
-            VkClearColorValue clearVal{};
-            clearVal.float32[0] = 0.12f + 0.10f * std::sin(phase);
-            clearVal.float32[1] = 0.35f + 0.25f * std::sin(phase + 2.0f);
-            clearVal.float32[2] = 0.55f + 0.30f * std::sin(phase + 4.0f);
-            clearVal.float32[3] = 1.0f;
-            cmdClear(cmdBuf, swapImages[imgIdx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearVal, 1, &range);
+            VkRenderPassBeginInfo rpBegin{};
+            rpBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            rpBegin.renderPass = renderPass;
+            rpBegin.framebuffer = framebuffers[imgIdx];
+            rpBegin.renderArea.offset = {0, 0};
+            rpBegin.renderArea.extent = extent;
+            rpBegin.clearValueCount = 1;
+            rpBegin.pClearValues = &bgClear;
 
-            VkImageMemoryBarrier toPresent{};
-            toPresent.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-            toPresent.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toPresent.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toPresent.image = swapImages[imgIdx];
-            toPresent.subresourceRange = range;
-            toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            toPresent.dstAccessMask = 0;
-            cmdBarrier(cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &toPresent);
+            beginRp(cmdBuf, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
+
+            // Animated moving bar rendered inside VkRenderPass via vkCmdClearAttachments
+            uint32_t boxW = std::max(24U, extent.width / 5U);
+            uint32_t boxH = std::max(24U, (extent.height * 3U) / 5U);
+            uint32_t maxX = (extent.width > boxW) ? (extent.width - boxW) : 0U;
+            float normX = 0.5f + 0.5f * std::sin(phase);
+            int32_t posX = static_cast<int32_t>(normX * static_cast<float>(maxX));
+            int32_t posY = static_cast<int32_t>((extent.height > boxH) ? ((extent.height - boxH) / 2U) : 0U);
+
+            VkClearAttachment boxAtt{};
+            boxAtt.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            boxAtt.colorAttachment = 0;
+            boxAtt.clearValue.color.float32[0] = 0.15f + 0.20f * std::sin(phase);
+            boxAtt.clearValue.color.float32[1] = 0.65f + 0.25f * std::cos(phase);
+            boxAtt.clearValue.color.float32[2] = 0.85f;
+            boxAtt.clearValue.color.float32[3] = 1.0f;
+
+            VkClearRect boxRect{};
+            boxRect.rect.offset = {posX, posY};
+            boxRect.rect.extent = {boxW, boxH};
+            boxRect.baseArrayLayer = 0;
+            boxRect.layerCount = 1;
+
+            clearAtts(cmdBuf, 1, &boxAtt, 1, &boxRect);
+            endRp(cmdBuf);
             endCmd(cmdBuf);
 
-            VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             VkSubmitInfo submitInfo{};
             submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             submitInfo.waitSemaphoreCount = 1;
@@ -520,7 +642,7 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
                 std::snprintf(
                     statBuf,
                     sizeof(statBuf),
-                    "Loop:LIVE | %.1f FPS (%.2fms) | Frames:%llu | %ux%u FIFO",
+                    "VkRenderPass:LIVE | %.1f FPS (%.2fms) | Frames:%llu | %ux%u",
                     fps,
                     avgMs,
                     static_cast<unsigned long long>(totalFrames),
@@ -537,7 +659,7 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         std::snprintf(
             endBuf,
             sizeof(endBuf),
-            "Loop:Stopped | TotalFrames:%llu | %ux%u",
+            "VkRenderPass:Stopped | TotalFrames:%llu | %ux%u",
             static_cast<unsigned long long>(totalFrames),
             extent.width,
             extent.height
@@ -551,6 +673,13 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
         if (imgAvailSem != VK_NULL_HANDLE && destroySem) destroySem(device, imgAvailSem, nullptr);
         if (renderDoneSem != VK_NULL_HANDLE && destroySem) destroySem(device, renderDoneSem, nullptr);
         if (cmdPool != VK_NULL_HANDLE && destroyCmdPool) destroyCmdPool(device, cmdPool, nullptr);
+        for (VkFramebuffer fb : framebuffers) {
+            if (fb != VK_NULL_HANDLE && destroyFramebuffer) destroyFramebuffer(device, fb, nullptr);
+        }
+        for (VkImageView iv : imageViews) {
+            if (iv != VK_NULL_HANDLE && destroyImageView) destroyImageView(device, iv, nullptr);
+        }
+        if (renderPass != VK_NULL_HANDLE && destroyRenderPass) destroyRenderPass(device, renderPass, nullptr);
         if (swapchain != VK_NULL_HANDLE && destroySwapchain) destroySwapchain(device, swapchain, nullptr);
         if (destroyDev) destroyDev(device, nullptr);
     }
@@ -559,6 +688,499 @@ static void vulkanLoopWorker(ANativeWindow* nativeWin) {
     dlclose(vkLib);
     ANativeWindow_release(nativeWin);
     gRenderRunning.store(false);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeRunVulkanMemoryBench(JNIEnv* env, jobject /* thiz */) {
+    void* vkLib = dlopen("libvulkan.so", RTLD_NOW);
+    if (!vkLib) return env->NewStringUTF("VRAMBench:NoLibVulkan");
+
+    auto getInstProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vkLib, "vkGetInstanceProcAddr"));
+    auto createInst = getInstProc ? reinterpret_cast<PFN_vkCreateInstance>(getInstProc(nullptr, "vkCreateInstance")) : nullptr;
+    if (!createInst) {
+        dlclose(vkLib);
+        return env->NewStringUTF("VRAMBench:NoCreateInstance");
+    }
+
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "PGPS4-VRAMBench";
+    appInfo.apiVersion = VK_API_VERSION_1_1;
+
+    VkInstanceCreateInfo instCi{};
+    instCi.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instCi.pApplicationInfo = &appInfo;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    if (createInst(&instCi, nullptr, &instance) != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        dlclose(vkLib);
+        return env->NewStringUTF("VRAMBench:InstanceFailed");
+    }
+
+    auto destroyInst = reinterpret_cast<PFN_vkDestroyInstance>(getInstProc(instance, "vkDestroyInstance"));
+    auto enumDevs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(getInstProc(instance, "vkEnumeratePhysicalDevices"));
+    auto getQProps = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(getInstProc(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+    auto getMemProps = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(getInstProc(instance, "vkGetPhysicalDeviceMemoryProperties"));
+    auto createDev = reinterpret_cast<PFN_vkCreateDevice>(getInstProc(instance, "vkCreateDevice"));
+    auto getDevProc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(getInstProc(instance, "vkGetDeviceProcAddr"));
+
+    VkDevice device = VK_NULL_HANDLE;
+    VkBuffer srcBuf = VK_NULL_HANDLE;
+    VkBuffer dstBuf = VK_NULL_HANDLE;
+    VkDeviceMemory srcMem = VK_NULL_HANDLE;
+    VkDeviceMemory dstMem = VK_NULL_HANDLE;
+    VkCommandPool cmdPool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+
+    PFN_vkDestroyDevice destroyDev = nullptr;
+    PFN_vkDestroyBuffer destroyBuf = nullptr;
+    PFN_vkFreeMemory freeMem = nullptr;
+    PFN_vkDestroyCommandPool destroyPool = nullptr;
+    PFN_vkDestroyFence destroyFnc = nullptr;
+
+    std::string msg;
+    do {
+        if (!enumDevs || !getQProps || !getMemProps || !createDev || !getDevProc) {
+            msg = "VRAMBench:MissingInstanceProcs";
+            break;
+        }
+        uint32_t devCount = 0;
+        enumDevs(instance, &devCount, nullptr);
+        if (devCount == 0) {
+            msg = "VRAMBench:NoDevice";
+            break;
+        }
+        std::vector<VkPhysicalDevice> devs(devCount);
+        enumDevs(instance, &devCount, devs.data());
+        VkPhysicalDevice physDev = devs[0];
+
+        uint32_t qCount = 0;
+        getQProps(physDev, &qCount, nullptr);
+        std::vector<VkQueueFamilyProperties> qProps(qCount);
+        if (qCount > 0) getQProps(physDev, &qCount, qProps.data());
+        uint32_t qIdx = UINT32_MAX;
+        for (uint32_t i = 0; i < qCount; ++i) {
+            if ((qProps[i].queueFlags & (VK_QUEUE_TRANSFER_BIT | VK_QUEUE_GRAPHICS_BIT)) != 0) {
+                qIdx = i;
+                break;
+            }
+        }
+        if (qIdx == UINT32_MAX) {
+            msg = "VRAMBench:NoTransferQueue";
+            break;
+        }
+
+        float prio = 1.0f;
+        VkDeviceQueueCreateInfo qCi{};
+        qCi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qCi.queueFamilyIndex = qIdx;
+        qCi.queueCount = 1;
+        qCi.pQueuePriorities = &prio;
+
+        VkDeviceCreateInfo devCi{};
+        devCi.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        devCi.queueCreateInfoCount = 1;
+        devCi.pQueueCreateInfos = &qCi;
+
+        if (createDev(physDev, &devCi, nullptr, &device) != VK_SUCCESS || device == VK_NULL_HANDLE) {
+            msg = "VRAMBench:CreateDeviceFailed";
+            break;
+        }
+
+        destroyDev = reinterpret_cast<PFN_vkDestroyDevice>(getDevProc(device, "vkDestroyDevice"));
+        destroyBuf = reinterpret_cast<PFN_vkDestroyBuffer>(getDevProc(device, "vkDestroyBuffer"));
+        freeMem = reinterpret_cast<PFN_vkFreeMemory>(getDevProc(device, "vkFreeMemory"));
+        destroyPool = reinterpret_cast<PFN_vkDestroyCommandPool>(getDevProc(device, "vkDestroyCommandPool"));
+        destroyFnc = reinterpret_cast<PFN_vkDestroyFence>(getDevProc(device, "vkDestroyFence"));
+
+        auto getQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(getDevProc(device, "vkGetDeviceQueue"));
+        auto createBuf = reinterpret_cast<PFN_vkCreateBuffer>(getDevProc(device, "vkCreateBuffer"));
+        auto getBufMemReqs = reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(getDevProc(device, "vkGetBufferMemoryRequirements"));
+        auto allocMem = reinterpret_cast<PFN_vkAllocateMemory>(getDevProc(device, "vkAllocateMemory"));
+        auto bindBufMem = reinterpret_cast<PFN_vkBindBufferMemory>(getDevProc(device, "vkBindBufferMemory"));
+        auto mapMem = reinterpret_cast<PFN_vkMapMemory>(getDevProc(device, "vkMapMemory"));
+        auto unmapMem = reinterpret_cast<PFN_vkUnmapMemory>(getDevProc(device, "vkUnmapMemory"));
+        auto createPool = reinterpret_cast<PFN_vkCreateCommandPool>(getDevProc(device, "vkCreateCommandPool"));
+        auto allocCmd = reinterpret_cast<PFN_vkAllocateCommandBuffers>(getDevProc(device, "vkAllocateCommandBuffers"));
+        auto beginCmd = reinterpret_cast<PFN_vkBeginCommandBuffer>(getDevProc(device, "vkBeginCommandBuffer"));
+        auto cmdCopy = reinterpret_cast<PFN_vkCmdCopyBuffer>(getDevProc(device, "vkCmdCopyBuffer"));
+        auto endCmd = reinterpret_cast<PFN_vkEndCommandBuffer>(getDevProc(device, "vkEndCommandBuffer"));
+        auto createFnc = reinterpret_cast<PFN_vkCreateFence>(getDevProc(device, "vkCreateFence"));
+        auto waitFnc = reinterpret_cast<PFN_vkWaitForFences>(getDevProc(device, "vkWaitForFences"));
+        auto qSubmit = reinterpret_cast<PFN_vkQueueSubmit>(getDevProc(device, "vkQueueSubmit"));
+
+        if (!getQueue || !createBuf || !getBufMemReqs || !allocMem || !bindBufMem || !mapMem || !unmapMem ||
+            !createPool || !allocCmd || !beginCmd || !cmdCopy || !endCmd || !createFnc || !waitFnc || !qSubmit) {
+            msg = "VRAMBench:MissingDeviceProcs";
+            break;
+        }
+
+        const VkDeviceSize chunkBytes = 16ULL * 1024ULL * 1024ULL; // 16MB
+        const int repeatCopies = 4; // 64MB total GPU DMA copy
+
+        VkPhysicalDeviceMemoryProperties memProps{};
+        getMemProps(physDev, &memProps);
+
+        VkBufferCreateInfo srcCi{};
+        srcCi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        srcCi.size = chunkBytes;
+        srcCi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        srcCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        VkBufferCreateInfo dstCi{};
+        dstCi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        dstCi.size = chunkBytes;
+        dstCi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        dstCi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        if (createBuf(device, &srcCi, nullptr, &srcBuf) != VK_SUCCESS ||
+            createBuf(device, &dstCi, nullptr, &dstBuf) != VK_SUCCESS) {
+            msg = "VRAMBench:CreateBufferFailed";
+            break;
+        }
+
+        VkMemoryRequirements srcReq{};
+        VkMemoryRequirements dstReq{};
+        getBufMemReqs(device, srcBuf, &srcReq);
+        getBufMemReqs(device, dstBuf, &dstReq);
+
+        uint32_t srcType = findVkMemoryType(memProps, srcReq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        uint32_t dstType = findVkMemoryType(memProps, dstReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (srcType == UINT32_MAX || dstType == UINT32_MAX) {
+            msg = "VRAMBench:NoSuitableMemType";
+            break;
+        }
+
+        VkMemoryAllocateInfo srcAi{};
+        srcAi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        srcAi.allocationSize = srcReq.size;
+        srcAi.memoryTypeIndex = srcType;
+
+        VkMemoryAllocateInfo dstAi{};
+        dstAi.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        dstAi.allocationSize = dstReq.size;
+        dstAi.memoryTypeIndex = dstType;
+
+        if (allocMem(device, &srcAi, nullptr, &srcMem) != VK_SUCCESS ||
+            allocMem(device, &dstAi, nullptr, &dstMem) != VK_SUCCESS) {
+            msg = "VRAMBench:AllocMemFailed";
+            break;
+        }
+
+        bindBufMem(device, srcBuf, srcMem, 0);
+        bindBufMem(device, dstBuf, dstMem, 0);
+
+        void* mapped = nullptr;
+        if (mapMem(device, srcMem, 0, chunkBytes, 0, &mapped) == VK_SUCCESS && mapped != nullptr) {
+            std::memset(mapped, 0x5A, static_cast<size_t>(chunkBytes));
+            unmapMem(device, srcMem);
+        }
+
+        VkCommandPoolCreateInfo poolCi{};
+        poolCi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolCi.queueFamilyIndex = qIdx;
+        if (createPool(device, &poolCi, nullptr, &cmdPool) != VK_SUCCESS) {
+            msg = "VRAMBench:CmdPoolFailed";
+            break;
+        }
+
+        VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
+        VkCommandBufferAllocateInfo cbAi{};
+        cbAi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cbAi.commandPool = cmdPool;
+        cbAi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cbAi.commandBufferCount = 1;
+        allocCmd(device, &cbAi, &cmdBuf);
+
+        VkCommandBufferBeginInfo bInfo{};
+        bInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        beginCmd(cmdBuf, &bInfo);
+
+        VkBufferCopy region{};
+        region.srcOffset = 0;
+        region.dstOffset = 0;
+        region.size = chunkBytes;
+        for (int i = 0; i < repeatCopies; ++i) {
+            cmdCopy(cmdBuf, srcBuf, dstBuf, 1, &region);
+        }
+        endCmd(cmdBuf);
+
+        VkFenceCreateInfo fCi{};
+        fCi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        createFnc(device, &fCi, nullptr, &fence);
+
+        VkQueue q = VK_NULL_HANDLE;
+        getQueue(device, qIdx, 0, &q);
+
+        VkSubmitInfo sub{};
+        sub.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        sub.commandBufferCount = 1;
+        sub.pCommandBuffers = &cmdBuf;
+
+        auto t0 = std::chrono::steady_clock::now();
+        VkResult subRes = qSubmit(q, 1, &sub, fence);
+        if (subRes == VK_SUCCESS) {
+            waitFnc(device, 1, &fence, VK_TRUE, 3000000000ULL);
+        }
+        auto t1 = std::chrono::steady_clock::now();
+
+        if (subRes != VK_SUCCESS) {
+            msg = "VRAMBench:SubmitErr(" + std::to_string(static_cast<int>(subRes)) + ")";
+            break;
+        }
+
+        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        double totalMb = static_cast<double>(chunkBytes * repeatCopies) / (1024.0 * 1024.0);
+        double mbPerSec = (ms > 0.001) ? (totalMb / (ms / 1000.0)) : 0.0;
+
+        char out[256];
+        std::snprintf(out, sizeof(out), "VRAM Copy(64MB): %.1f MB/s (%.2f ms) | Staging->DeviceLocal OK", mbPerSec, ms);
+        msg = out;
+    } while (false);
+
+    if (device != VK_NULL_HANDLE) {
+        if (fence != VK_NULL_HANDLE && destroyFnc) destroyFnc(device, fence, nullptr);
+        if (cmdPool != VK_NULL_HANDLE && destroyPool) destroyPool(device, cmdPool, nullptr);
+        if (srcBuf != VK_NULL_HANDLE && destroyBuf) destroyBuf(device, srcBuf, nullptr);
+        if (dstBuf != VK_NULL_HANDLE && destroyBuf) destroyBuf(device, dstBuf, nullptr);
+        if (srcMem != VK_NULL_HANDLE && freeMem) freeMem(device, srcMem, nullptr);
+        if (dstMem != VK_NULL_HANDLE && freeMem) freeMem(device, dstMem, nullptr);
+        if (destroyDev) destroyDev(device, nullptr);
+    }
+    if (destroyInst) destroyInst(instance, nullptr);
+    dlclose(vkLib);
+    return env->NewStringUTF(msg.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeMapGuestElfDryRun(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jstring jPath
+) {
+    if (jPath == nullptr) return env->NewStringUTF("GuestLoader:PathNull");
+    const char* path = env->GetStringUTFChars(jPath, nullptr);
+    if (!path) return env->NewStringUTF("GuestLoader:PathOOM");
+
+    std::string result;
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) {
+        result = "GuestLoader:OpenFailed(e:" + std::to_string(errno) + ")";
+        env->ReleaseStringUTFChars(jPath, path);
+        return env->NewStringUTF(result.c_str());
+    }
+
+    std::fseek(fp, 0, SEEK_END);
+    long fileSize = std::ftell(fp);
+    std::fseek(fp, 0, SEEK_SET);
+
+    size_t hdrReadSize = static_cast<size_t>(std::min<long>(fileSize > 0 ? fileSize : 0, 16384L));
+    std::vector<uint8_t> hdr(hdrReadSize);
+    size_t got = (hdrReadSize > 0) ? std::fread(hdr.data(), 1, hdrReadSize, fp) : 0;
+
+    if (got < 64) {
+        std::fclose(fp);
+        env->ReleaseStringUTFChars(jPath, path);
+        return env->NewStringUTF("GuestLoader:FileTooShort");
+    }
+
+    auto readU16 = [&](size_t off) -> uint16_t {
+        return static_cast<uint16_t>(hdr[off]) | (static_cast<uint16_t>(hdr[off + 1]) << 8);
+    };
+    auto readU32 = [&](size_t off) -> uint32_t {
+        return static_cast<uint32_t>(hdr[off]) |
+            (static_cast<uint32_t>(hdr[off + 1]) << 8) |
+            (static_cast<uint32_t>(hdr[off + 2]) << 16) |
+            (static_cast<uint32_t>(hdr[off + 3]) << 24);
+    };
+    auto readU64 = [&](size_t off) -> uint64_t {
+        return static_cast<uint64_t>(readU32(off)) | (static_cast<uint64_t>(readU32(off + 4)) << 32);
+    };
+
+    bool isSelf = (hdr[0] == 0x4F && hdr[1] == 0x15 && hdr[2] == 0x3D && hdr[3] == 0x1D);
+    size_t elfOff = SIZE_MAX;
+    if (hdr[0] == 0x7F && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F') {
+        elfOff = 0;
+    } else if (isSelf) {
+        uint16_t segs = readU16(0x18);
+        size_t guess = 0x20U + static_cast<size_t>(segs) * 0x20U;
+        if (guess + 64 <= got && hdr[guess] == 0x7F && hdr[guess + 1] == 'E' && hdr[guess + 2] == 'L' && hdr[guess + 3] == 'F') {
+            elfOff = guess;
+        } else {
+            for (size_t i = 0x20; i + 64 <= got; i += 4) {
+                if (hdr[i] == 0x7F && hdr[i + 1] == 'E' && hdr[i + 2] == 'L' && hdr[i + 3] == 'F') {
+                    elfOff = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (elfOff == SIZE_MAX || elfOff + 64 > got || hdr[elfOff + 4] != 2) {
+        std::fclose(fp);
+        env->ReleaseStringUTFChars(jPath, path);
+        return env->NewStringUTF("GuestLoader:NotElf64OrSelf");
+    }
+
+    uint64_t eEntry = readU64(elfOff + 24);
+    uint64_t ePhoff = readU64(elfOff + 32);
+    uint16_t ePhentsize = readU16(elfOff + 54);
+    uint16_t ePhnum = readU16(elfOff + 56);
+
+    struct LoadSeg {
+        uint32_t flags;
+        uint64_t offset;
+        uint64_t vaddr;
+        uint64_t filesz;
+        uint64_t memsz;
+    };
+    std::vector<LoadSeg> loads;
+    uint64_t minVa = UINT64_MAX;
+    uint64_t maxVa = 0;
+
+    if (ePhentsize >= 56 && ePhoff < got) {
+        uint16_t count = std::min<uint16_t>(ePhnum, 48);
+        for (uint16_t i = 0; i < count; ++i) {
+            size_t pos = elfOff + static_cast<size_t>(ePhoff) + static_cast<size_t>(i) * ePhentsize;
+            if (pos + 56 > got) break;
+            uint32_t pType = readU32(pos);
+            if (pType != 1U) continue; // PT_LOAD
+            LoadSeg ls{};
+            ls.flags = readU32(pos + 4);
+            ls.offset = readU64(pos + 8);
+            ls.vaddr = readU64(pos + 16);
+            ls.filesz = readU64(pos + 32);
+            ls.memsz = readU64(pos + 40);
+            if (ls.memsz == 0) continue;
+            if (ls.vaddr < minVa) minVa = ls.vaddr;
+            if (ls.vaddr + ls.memsz > maxVa) maxVa = ls.vaddr + ls.memsz;
+            loads.push_back(ls);
+        }
+    }
+
+    if (loads.empty() || minVa == UINT64_MAX || maxVa <= minVa) {
+        std::fclose(fp);
+        env->ReleaseStringUTFChars(jPath, path);
+        return env->NewStringUTF("GuestLoader:NoPtLoadSegments");
+    }
+
+    long ps = sysconf(_SC_PAGESIZE);
+    uint64_t pageSize = (ps > 0) ? static_cast<uint64_t>(ps) : 4096ULL;
+    uint64_t baseVa = minVa & ~(pageSize - 1ULL);
+    uint64_t endVa = (maxVa + pageSize - 1ULL) & ~(pageSize - 1ULL);
+    uint64_t span = endVa - baseVa;
+
+    bool entryInExec = false;
+    for (const auto& s : loads) {
+        if (eEntry >= s.vaddr && eEntry < s.vaddr + s.memsz && (s.flags & 0x1U) != 0) {
+            entryInExec = true;
+            break;
+        }
+    }
+
+    char out[512];
+    const uint64_t maxRawMapBytes = 256ULL * 1024ULL * 1024ULL;
+    if (!isSelf && span <= maxRawMapBytes) {
+        void* arena = mmap(nullptr, static_cast<size_t>(span), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (arena == MAP_FAILED) {
+            std::snprintf(out, sizeof(out), "GuestLoader:MmapArenaFailed(span=%lluB, e:%d)", static_cast<unsigned long long>(span), errno);
+        } else {
+            int copiedSegs = 0;
+            int rxProtected = 0;
+            for (const auto& s : loads) {
+                uint64_t rel = s.vaddr - baseVa;
+                if (s.filesz > 0 && rel + s.filesz <= span && static_cast<long>(s.offset + s.filesz) <= fileSize) {
+                    std::fseek(fp, static_cast<long>(s.offset), SEEK_SET);
+                    size_t n = std::fread(static_cast<uint8_t*>(arena) + rel, 1, static_cast<size_t>(s.filesz), fp);
+                    if (n == static_cast<size_t>(s.filesz)) copiedSegs++;
+                }
+                if ((s.flags & 0x1U) != 0) {
+                    uint64_t segStart = (rel) & ~(pageSize - 1ULL);
+                    uint64_t segEnd = (rel + s.memsz + pageSize - 1ULL) & ~(pageSize - 1ULL);
+                    if (segEnd <= span && mprotect(static_cast<uint8_t*>(arena) + segStart, static_cast<size_t>(segEnd - segStart), PROT_READ | PROT_EXEC) == 0) {
+                        rxProtected++;
+                    }
+                }
+            }
+            munmap(arena, static_cast<size_t>(span));
+            std::snprintf(
+                out,
+                sizeof(out),
+                "GuestLoader(ELF64):OK | PT_LOAD:%zu (copied:%d, RX:%d) | Arena:%.2fMB | EntryInExec:%d",
+                loads.size(),
+                copiedSegs,
+                rxProtected,
+                static_cast<double>(span) / (1024.0 * 1024.0),
+                entryInExec ? 1 : 0
+            );
+        }
+    } else {
+        void* arena = mmap(nullptr, static_cast<size_t>(span), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        bool reserved = (arena != MAP_FAILED);
+        if (reserved) munmap(arena, static_cast<size_t>(span));
+        std::snprintf(
+            out,
+            sizeof(out),
+            "GuestLoader(%s):%s | PT_LOAD:%zu | Span:%.2fMB | EntryInExec:%d (VA reserve only)",
+            isSelf ? "SELF" : "LargeELF",
+            reserved ? "VA_OK" : "VA_FAIL",
+            loads.size(),
+            static_cast<double>(span) / (1024.0 * 1024.0),
+            entryInExec ? 1 : 0
+        );
+    }
+
+    std::fclose(fp);
+    env->ReleaseStringUTFChars(jPath, path);
+    return env->NewStringUTF(out);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeUpdatePadState(
+    JNIEnv* /* env */,
+    jobject /* thiz */,
+    jint buttons,
+    jint lx,
+    jint ly,
+    jint rx,
+    jint ry,
+    jint l2,
+    jint r2
+) {
+    std::lock_guard<std::mutex> lock(gPadMutex);
+    gPadState.buttons = static_cast<uint32_t>(buttons);
+    gPadState.lx = static_cast<uint8_t>(std::clamp(static_cast<int>(lx), 0, 255));
+    gPadState.ly = static_cast<uint8_t>(std::clamp(static_cast<int>(ly), 0, 255));
+    gPadState.rx = static_cast<uint8_t>(std::clamp(static_cast<int>(rx), 0, 255));
+    gPadState.ry = static_cast<uint8_t>(std::clamp(static_cast<int>(ry), 0, 255));
+    gPadState.l2 = static_cast<uint8_t>(std::clamp(static_cast<int>(l2), 0, 255));
+    gPadState.r2 = static_cast<uint8_t>(std::clamp(static_cast<int>(r2), 0, 255));
+    gPadState.packetCount++;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeReadPadState(JNIEnv* env, jobject /* thiz */) {
+    NativeOrbisPadPacket snap{};
+    {
+        std::lock_guard<std::mutex> lock(gPadMutex);
+        snap = gPadState;
+    }
+    char out[256];
+    std::snprintf(
+        out,
+        sizeof(out),
+        "NativePad | mask=0x%08X | L(%u,%u) R(%u,%u) | L2:%u R2:%u | pkts:%llu",
+        snap.buttons,
+        static_cast<unsigned>(snap.lx),
+        static_cast<unsigned>(snap.ly),
+        static_cast<unsigned>(snap.rx),
+        static_cast<unsigned>(snap.ry),
+        static_cast<unsigned>(snap.l2),
+        static_cast<unsigned>(snap.r2),
+        static_cast<unsigned long long>(snap.packetCount)
+    );
+    return env->NewStringUTF(out);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -966,7 +1588,7 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeStartVulkanLoop(
 
     std::lock_guard<std::mutex> lock(gRenderLifecycleMutex);
     gRenderRunning.store(true);
-    setRenderStats("Loop:Starting...");
+    setRenderStats("RenderPass:Starting...");
     gRenderThread = std::thread(vulkanLoopWorker, nativeWin);
     return env->NewStringUTF("Loop:Started");
 }
@@ -988,7 +1610,7 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeGetVulkanLoopStats(
     return env->NewStringUTF(getRenderStats().c_str());
 }
 
-// Dynamic AAudio ABI typedefs (compatible across all Android minSdk levels)
+// Dynamic AAudio ABI typedefs
 struct AAudioStreamBuilder;
 struct AAudioStream;
 using PFN_AAudio_createStreamBuilder = int32_t (*)(AAudioStreamBuilder**);
@@ -1049,16 +1671,16 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeTestAudioOut(
         return env->NewStringUTF("AAudio:BuilderFailed");
     }
 
-    if (setDir) setDir(builder, 0);      // AAUDIO_DIRECTION_OUTPUT
-    if (setRate) setRate(builder, 48000); // PS4 sceAudioOut standard 48kHz
-    if (setCh) setCh(builder, 2);        // Stereo
-    if (setFmt) setFmt(builder, 1);      // AAUDIO_FORMAT_PCM_I16
-    if (setPerf) setPerf(builder, 12);   // AAUDIO_PERFORMANCE_MODE_LOW_LATENCY
+    if (setDir) setDir(builder, 0);
+    if (setRate) setRate(builder, 48000);
+    if (setCh) setCh(builder, 2);
+    if (setFmt) setFmt(builder, 1);
+    if (setPerf) setPerf(builder, 12);
 
     AAudioStream* stream = nullptr;
     int32_t openRes = openStream(builder, &stream);
     if (openRes != 0 || !stream) {
-        if (setPerf) setPerf(builder, 10); // Fallback AAUDIO_PERFORMANCE_MODE_NONE
+        if (setPerf) setPerf(builder, 10);
         openRes = openStream(builder, &stream);
     }
     delBuilder(builder);
@@ -1080,7 +1702,7 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeTestAudioOut(
     int32_t writtenTotal = 0;
     if (playTone == JNI_TRUE && reqStart && writeFrames && reqStop && actualRate > 0 && actualCh > 0) {
         if (reqStart(stream) == 0) {
-            const int32_t totalFrames = actualRate / 4; // 250ms short test beep
+            const int32_t totalFrames = actualRate / 4;
             const int32_t chunkFrames = 512;
             std::vector<int16_t> pcm(static_cast<size_t>(chunkFrames * actualCh), 0);
             const double twoPi = 6.283185307179586;

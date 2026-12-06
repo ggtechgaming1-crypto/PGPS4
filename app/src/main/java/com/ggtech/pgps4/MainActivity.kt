@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
     private var selectedPkgState = mutableStateOf<PkgInfo?>(null)
     private var unpackedGamesState = mutableStateOf<List<Ps4BinaryInfo>>(emptyList())
     private var inspectedBinState = mutableStateOf<Ps4BinaryInfo?>(null)
+    private var elfLoaderResultState = mutableStateOf("Not tested yet")
+    private var vfsState = mutableStateOf<Ps4VfsState?>(null)
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
     private var runtimeState = mutableStateOf<FexRuntimeState?>(null)
     private var nativeInfoState = mutableStateOf("Native:Pending")
@@ -72,8 +74,10 @@ class MainActivity : ComponentActivity() {
     private var vulkanPs4CompatState = mutableStateOf("PS4-Vulkan:Pending")
     private var vulkanLoopRunningState = mutableStateOf(false)
     private var vulkanLoopStatsState = mutableStateOf("Loop:Idle")
+    private var vramBenchResultState = mutableStateOf("VRAM Bench: Not run yet")
     private var audioInfoState = mutableStateOf("AAudio:Pending")
     private var controllerState = mutableStateOf(DualShockState())
+    private var nativePadPacketState = mutableStateOf("NativePad:Idle")
     private var selectedTreeUri: Uri? = null
 
     @Volatile
@@ -104,6 +108,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val sprxPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && hasStoragePermission()) {
+            Thread {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val res = Ps4VfsManager.importSprxModule(contentResolver, uri, rootDir)
+                val updatedVfs = Ps4VfsManager.ensureAndInspect(rootDir)
+                runOnUiThread {
+                    vfsState.value = updatedVfs
+                    res.fold(
+                        onSuccess = { f ->
+                            Toast.makeText(this, "Imported SPRX: ${f.name}", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(this, "SPRX import failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            }.start()
+        }
+    }
+
     private val binaryInspectorLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -112,6 +139,7 @@ class MainActivity : ComponentActivity() {
                 val info = Ps4ElfInspector.inspectUri(contentResolver, uri)
                 runOnUiThread {
                     inspectedBinState.value = info
+                    elfLoaderResultState.value = "Inspect URI mode (copy to /sdcard/PGPS4/games for native mmap dry-run)"
                     Toast.makeText(
                         this,
                         "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs, ${info.detectedModules.size} mods)",
@@ -208,6 +236,7 @@ class MainActivity : ComponentActivity() {
                         },
                         folderLabel = selectedFolderLabelState.value,
                         runtimeState = runtimeState.value,
+                        vfsState = vfsState.value,
                         nativeInfo = nativeInfoState.value,
                         jitCpuInfo = jitCpuInfoState.value,
                         guestVaInfo = guestVaInfoState.value,
@@ -215,6 +244,7 @@ class MainActivity : ComponentActivity() {
                         vulkanPs4Compat = vulkanPs4CompatState.value,
                         vulkanLoopRunning = vulkanLoopRunningState.value,
                         vulkanLoopStats = vulkanLoopStatsState.value,
+                        vramBenchResult = vramBenchResultState.value,
                         audioInfo = audioInfoState.value,
                         onSurfaceChanged = { surf ->
                             if (surf == null && vulkanLoopRunningState.value) {
@@ -229,21 +259,31 @@ class MainActivity : ComponentActivity() {
                                 startVulkanRenderLoop()
                             }
                         },
+                        onRunVramBench = { runVramBandwidthBench() },
                         onPlayAudioTone = { runAudioToneTest() },
                         controllerState = controllerState.value,
+                        nativePadPacket = nativePadPacketState.value,
                         onVirtualPadButton = { btn ->
-                            controllerState.value = DualShockInputMapper.toggleVirtualButton(controllerState.value, btn)
+                            val updated = DualShockInputMapper.toggleVirtualButton(controllerState.value, btn)
+                            syncControllerToNative(updated)
                         },
                         onClearPadButtons = {
-                            controllerState.value = DualShockInputMapper.clearVirtualButtons(controllerState.value)
+                            val updated = DualShockInputMapper.clearVirtualButtons(controllerState.value)
+                            syncControllerToNative(updated)
                         },
                         pkgItems = pkgItemsState.value,
                         selectedPkg = selectedPkgState.value,
                         unpackedGames = unpackedGamesState.value,
                         inspectedBin = inspectedBinState.value,
+                        elfLoaderResult = elfLoaderResultState.value,
                         onSelectPkg = { pkg -> selectedPkgState.value = pkg },
-                        onSelectBin = { bin -> inspectedBinState.value = bin },
+                        onSelectBin = { bin ->
+                            inspectedBinState.value = bin
+                            elfLoaderResultState.value = "Ready for Guest Loader dry-run"
+                        },
+                        onRunGuestLoaderDryRun = { runGuestElfDryRun() },
                         onPickElfClick = { binaryInspectorLauncher.launch(arrayOf("*/*")) },
+                        onImportSprxClick = { sprxPickerLauncher.launch(arrayOf("*/*")) },
                         onExtractPkgMeta = { extractSelectedPkgMetadata() },
                         onDeleteSelectedPkg = { deleteSelectedPkgFile() },
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
@@ -284,10 +324,25 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private fun syncControllerToNative(state: DualShockState) {
+        controllerState.value = state
+        val mask = state.pressedButtons.fold(0) { acc, b ->
+            acc or DualShockInputMapper.orbisMaskForButton(b)
+        }
+        val lxB = ((state.lx * 127f) + 128f).toInt().coerceIn(0, 255)
+        val lyB = ((state.ly * 127f) + 128f).toInt().coerceIn(0, 255)
+        val rxB = ((state.rx * 127f) + 128f).toInt().coerceIn(0, 255)
+        val ryB = ((state.ry * 127f) + 128f).toInt().coerceIn(0, 255)
+        val l2B = (state.l2 * 255f).toInt().coerceIn(0, 255)
+        val r2B = (state.r2 * 255f).toInt().coerceIn(0, 255)
+        NativeRuntimeBridge.updatePadState(mask, lxB, lyB, rxB, ryB, l2B, r2B)
+        nativePadPacketState.value = NativeRuntimeBridge.readPadState()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val updated = DualShockInputMapper.applyKeyEvent(controllerState.value, event)
         if (updated != null) {
-            controllerState.value = updated
+            syncControllerToNative(updated)
             if (activeTabState.value == "pad" && event.keyCode != KeyEvent.KEYCODE_BACK) {
                 return true
             }
@@ -298,7 +353,7 @@ class MainActivity : ComponentActivity() {
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         val updated = DualShockInputMapper.applyMotionEvent(controllerState.value, ev)
         if (updated != null) {
-            controllerState.value = updated
+            syncControllerToNative(updated)
             if (activeTabState.value == "pad") {
                 return true
             }
@@ -315,6 +370,34 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun runGuestElfDryRun() {
+        val bin = inspectedBinState.value
+        val path = bin?.filePath
+        if (path == null) {
+            Toast.makeText(this, "Select an unpacked /sdcard/PGPS4/games/.../eboot.bin first", Toast.LENGTH_LONG).show()
+            return
+        }
+        elfLoaderResultState.value = "Mapping ELF64 segments in native arena..."
+        Thread {
+            val res = NativeRuntimeBridge.mapGuestElfDryRun(path)
+            runOnUiThread {
+                elfLoaderResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun runVramBandwidthBench() {
+        vramBenchResultState.value = "Running 64MB Staging -> DeviceLocal copy..."
+        Thread {
+            val res = NativeRuntimeBridge.runVulkanMemoryBench()
+            runOnUiThread {
+                vramBenchResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 
     private fun startVulkanRenderLoop() {
@@ -378,6 +461,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshGamepads() {
         val pads = DualShockInputMapper.inspectConnectedGamepads()
         controllerState.value = controllerState.value.copy(connectedGamepads = pads)
+        nativePadPacketState.value = NativeRuntimeBridge.readPadState()
     }
 
     private fun refreshHardwareInfo() {
@@ -510,7 +594,7 @@ class MainActivity : ComponentActivity() {
                     currentGuestVa,
                     currentVulkan,
                     currentPs4Vk,
-                    vulkanLoopStatsState.value,
+                    "${vulkanLoopStatsState.value} | ${vramBenchResultState.value}",
                     currentAudio,
                     selectedPkgState.value,
                     inspectedBinState.value,
@@ -619,12 +703,14 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
             runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
+            vfsState.value = Ps4VfsManager.ensureAndInspect(rootDir)
             scanAndRefreshPkgs()
         } else {
             pkgItemsState.value = emptyList()
             unpackedGamesState.value = emptyList()
             selectedPkgState.value = null
             runtimeState.value = null
+            vfsState.value = null
         }
     }
 
@@ -677,6 +763,7 @@ class MainActivity : ComponentActivity() {
     private fun scanAndRefreshPkgs() {
         val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
         runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
+        vfsState.value = Ps4VfsManager.ensureAndInspect(rootDir)
         val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
             .distinctBy { it.name }
             .sortedBy { it.name.lowercase() }
@@ -811,6 +898,7 @@ private fun Pgps4HomeScreen(
     onChangeSection: (String) -> Unit,
     folderLabel: String,
     runtimeState: FexRuntimeState?,
+    vfsState: Ps4VfsState?,
     nativeInfo: String,
     jitCpuInfo: String,
     guestVaInfo: String,
@@ -818,20 +906,26 @@ private fun Pgps4HomeScreen(
     vulkanPs4Compat: String,
     vulkanLoopRunning: Boolean,
     vulkanLoopStats: String,
+    vramBenchResult: String,
     audioInfo: String,
     onSurfaceChanged: (Surface?) -> Unit,
     onToggleVulkanLoop: () -> Unit,
+    onRunVramBench: () -> Unit,
     onPlayAudioTone: () -> Unit,
     controllerState: DualShockState,
+    nativePadPacket: String,
     onVirtualPadButton: (String) -> Unit,
     onClearPadButtons: () -> Unit,
     pkgItems: List<PkgInfo>,
     selectedPkg: PkgInfo?,
     unpackedGames: List<Ps4BinaryInfo>,
     inspectedBin: Ps4BinaryInfo?,
+    elfLoaderResult: String,
     onSelectPkg: (PkgInfo) -> Unit,
     onSelectBin: (Ps4BinaryInfo) -> Unit,
+    onRunGuestLoaderDryRun: () -> Unit,
     onPickElfClick: () -> Unit,
+    onImportSprxClick: () -> Unit,
     onExtractPkgMeta: () -> Unit,
     onDeleteSelectedPkg: () -> Unit,
     onImportPkgClick: () -> Unit,
@@ -863,7 +957,7 @@ private fun Pgps4HomeScreen(
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineSmall)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...", style = MaterialTheme.typography.bodySmall)
-            Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
+            Text(text = vfsState?.summaryLine() ?: "VFS:Pending", style = MaterialTheme.typography.bodySmall)
 
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -872,7 +966,7 @@ private fun Pgps4HomeScreen(
                 Button(onClick = { onChangeSection("games") }) {
                     Text("Games (${pkgItems.size + unpackedGames.size})")
                 }
-                Button(onClick = { onChangeSection("fex") }) { Text("FEX") }
+                Button(onClick = { onChangeSection("fex") }) { Text("FEX/VFS") }
                 Button(onClick = { onChangeSection("gpu") }) { Text("GPU/Audio") }
                 Button(onClick = { onChangeSection("pad") }) {
                     Text("Pad (${controllerState.connectedGamepads.size})")
@@ -897,6 +991,14 @@ private fun Pgps4HomeScreen(
                         Text(text = "Interpreter: ${runtimeState?.fexInterpreterHint ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
                         Text(text = "SDCard Exec: ${runtimeState?.nativeExecCheck ?: "N/A"} | ${runtimeState?.sdcardNoExecInfo ?: ""}", style = MaterialTheme.typography.bodySmall)
                         Text(text = "Internal Exec: ${runtimeState?.internalExecCheck ?: "N/A"} | ${runtimeState?.internalNoExecInfo ?: ""}", style = MaterialTheme.typography.bodySmall)
+
+                        Text(text = "PS4 VFS & Firmware Modules", style = MaterialTheme.typography.titleSmall)
+                        Text(text = "VFS Root: ${vfsState?.vfsRootPath ?: "/sdcard/PGPS4/vfs"}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = "Installed SPRX(${vfsState?.installedModules?.size ?: 0}): ${vfsState?.installedModules?.take(8)?.joinToString(", ")?.ifEmpty { "None" } ?: "None"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(onClick = onImportSprxClick) { Text("Import PS4 .SPRX") }
 
                         Text(
                             text = "Config: Threads=$curThreads | TSO=${if (curTso) "ON" else "OFF"} | Multiblock=${if (curMb) "ON" else "OFF"}",
@@ -968,7 +1070,7 @@ private fun Pgps4HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(text = "Live 60fps Vulkan Swapchain", style = MaterialTheme.typography.titleMedium)
+                        Text(text = "Live 60fps Vulkan RenderPass", style = MaterialTheme.typography.titleMedium)
                         AndroidView(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -994,12 +1096,14 @@ private fun Pgps4HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(onClick = onToggleVulkanLoop) {
-                                Text(if (vulkanLoopRunning) "Stop Vulkan Loop" else "Start 60fps Loop")
+                                Text(if (vulkanLoopRunning) "Stop RenderPass" else "Start 60fps Loop")
                             }
-                            Button(onClick = onPlayAudioTone) { Text("Test 48kHz Audio") }
-                            Button(onClick = onRefreshAll) { Text("Re-Probe HW") }
+                            Button(onClick = onRunVramBench) { Text("64MB VRAM Bench") }
+                            Button(onClick = onPlayAudioTone) { Text("48kHz Audio") }
+                            Button(onClick = onRefreshAll) { Text("Re-Probe") }
                         }
                         Text(text = vulkanLoopStats, style = MaterialTheme.typography.bodySmall)
+                        Text(text = vramBenchResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = audioInfo, style = MaterialTheme.typography.bodySmall)
 
                         Text(text = "Vulkan GPU", style = MaterialTheme.typography.titleMedium)
@@ -1025,7 +1129,7 @@ private fun Pgps4HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(text = "DualShock 4 (OrbisPad Bitmask Live)", style = MaterialTheme.typography.titleMedium)
+                        Text(text = "DualShock 4 (Native OrbisPad Bridge)", style = MaterialTheme.typography.titleMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onRefreshGamepads) { Text("Scan Controllers") }
                             Button(onClick = onClearPadButtons) { Text("Clear Pad") }
@@ -1041,6 +1145,7 @@ private fun Pgps4HomeScreen(
                             text = "OrbisPad Mask: ${controllerState.orbisPadBitmaskHex()}",
                             style = MaterialTheme.typography.titleSmall
                         )
+                        Text(text = nativePadPacket, style = MaterialTheme.typography.bodySmall)
                         Text(
                             text = "Pressed: ${if (controllerState.pressedButtons.isEmpty()) "None" else controllerState.pressedButtons.joinToString(", ")}",
                             style = MaterialTheme.typography.bodyMedium
@@ -1077,6 +1182,7 @@ private fun Pgps4HomeScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
                         Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onSnapshotClick) { Text("Snapshot") }
@@ -1134,6 +1240,12 @@ private fun Pgps4HomeScreen(
                         val hleReport = remember(inspectedBin.detectedModules) {
                             Ps4HleRegistry.analyzeModules(inspectedBin.detectedModules)
                         }
+                        val vfsMatch = remember(inspectedBin.detectedModules, vfsState?.installedModules) {
+                            Ps4VfsManager.matchBinaryImports(
+                                inspectedBin.detectedModules,
+                                vfsState?.installedModules ?: emptyList()
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             GameIconThumb(inspectedBin.iconPath)
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1147,7 +1259,15 @@ private fun Pgps4HomeScreen(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    text = "Load:${inspectedBin.formattedLoadFootprint()} | HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}",
+                                    text = "Load:${inspectedBin.formattedLoadFootprint()} | $vfsMatch",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    text = "Loader: $elfLoaderResult",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
@@ -1162,6 +1282,9 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onPickElfClick) { Text("Inspect ELF/SELF") }
                         Button(onClick = onSelectFolderClick) { Text("Folder") }
                         Button(onClick = onRefreshAll) { Text("Refresh") }
+                        if (inspectedBin != null && inspectedBin.filePath != null) {
+                            Button(onClick = onRunGuestLoaderDryRun) { Text("Map ELF Dry-Run") }
+                        }
                         if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
                             Button(onClick = { showBinSegments = !showBinSegments }) {
                                 Text(if (showBinSegments) "Hide Segs" else "ELF Segs")
