@@ -78,7 +78,7 @@ bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
         return false;
     }
     FEXCore::HostFeatures features{};
-    auto fexCtx = FEXCore::Context::CreateNewContext(features);
+    auto fexCtx = FEXCore::Context::Context::CreateNewContext(features);
     if (!fexCtx) {
         initialized_ = false;
         return false;
