@@ -44,6 +44,16 @@ object NativeRuntimeBridge {
         return try { nativeRunGnmPm4DecoderTest() } catch (t: Throwable) { "GNM-PM4:Err(${t.javaClass.simpleName})" }
     }
 
+    fun runGcnShaderDecoderTest(): String {
+        if (!loaded) return "GCN-ISA:NativeNotLoaded"
+        return try { nativeRunGcnShaderDecoderTest() } catch (t: Throwable) { "GCN-ISA:Err(${t.javaClass.simpleName})" }
+    }
+
+    fun runVulkanGraphicsTriangleTest(surface: Surface): String {
+        if (!loaded) return "VkTri:NativeNotLoaded"
+        return try { nativeRunVulkanGraphicsTriangleTest(surface) } catch (t: Throwable) { "VkTri:Err(${t.javaClass.simpleName})" }
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try { nativeCheckExecutable(path) } catch (t: Throwable) { "Native:Err(${t.javaClass.simpleName})" }
@@ -115,6 +125,8 @@ object NativeRuntimeBridge {
     private external fun nativeTestFastmemTrap(): String
     private external fun nativeRunHleKernelTest(): String
     private external fun nativeRunGnmPm4DecoderTest(): String
+    private external fun nativeRunGcnShaderDecoderTest(): String
+    private external fun nativeRunVulkanGraphicsTriangleTest(surface: Surface): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String

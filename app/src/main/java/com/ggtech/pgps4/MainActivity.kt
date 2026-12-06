@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     private var fastmemResultState = mutableStateOf("FastmemTrap:Not run yet")
     private var hleKernelResultState = mutableStateOf("HLE-Kernel:Not run yet")
     private var gnmPm4ResultState = mutableStateOf("GNM-PM4:Not run yet")
+    private var gcnDecoderResultState = mutableStateOf("GCN-ISA:Not run yet")
+    private var vkTriangleResultState = mutableStateOf("VkGfxPipeline:Not run yet")
     private var vulkanInfoState = mutableStateOf("Vulkan:Pending")
     private var vulkanPs4CompatState = mutableStateOf("PS4-Vulkan:Pending")
     private var spirvComputeResultState = mutableStateOf("SPIRV-Compute:Not run yet")
@@ -233,6 +235,8 @@ class MainActivity : ComponentActivity() {
                         fastmemResult = fastmemResultState.value,
                         hleKernelResult = hleKernelResultState.value,
                         gnmPm4Result = gnmPm4ResultState.value,
+                        gcnDecoderResult = gcnDecoderResultState.value,
+                        vkTriangleResult = vkTriangleResultState.value,
                         vulkanInfo = vulkanInfoState.value,
                         vulkanPs4Compat = vulkanPs4CompatState.value,
                         spirvComputeResult = spirvComputeResultState.value,
@@ -248,6 +252,8 @@ class MainActivity : ComponentActivity() {
                         onToggleVulkanLoop = {
                             if (vulkanLoopRunningState.value) stopVulkanRenderLoop() else startVulkanRenderLoop()
                         },
+                        onRunVkTriangle = { runVulkanTriangleTest() },
+                        onRunGcnDecoder = { runGcnShaderDecoderTest() },
                         onRunSpirvCompute = { runSpirvComputePipelineTest() },
                         onRunFastmemTrap = { runFastmemTrapTest() },
                         onRunHleKernelTest = { runHleKernelTest() },
@@ -367,6 +373,36 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    private fun runVulkanTriangleTest() {
+        val surf = activeRenderSurface
+        if (surf == null || !surf.isValid) {
+            Toast.makeText(this, "Surface ready nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (vulkanLoopRunningState.value) {
+            stopVulkanRenderLoop()
+        }
+        vkTriangleResultState.value = "Building SPIR-V VkGraphicsPipeline..."
+        Thread {
+            val res = NativeRuntimeBridge.runVulkanGraphicsTriangleTest(surf)
+            runOnUiThread {
+                vkTriangleResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun runGcnShaderDecoderTest() {
+        gcnDecoderResultState.value = "Decoding AMD GCN (PS4 GFX7) microcode..."
+        Thread {
+            val res = NativeRuntimeBridge.runGcnShaderDecoderTest()
+            runOnUiThread {
+                gcnDecoderResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
     private fun runSpirvComputePipelineTest() {
         spirvComputeResultState.value = "Dispatching SPIR-V 1.0 compute shader..."
         Thread {
@@ -447,12 +483,17 @@ class MainActivity : ComponentActivity() {
                 } else {
                     NativeRuntimeBridge.runGnmPm4DecoderTest()
                 }
+                val gcnNow = if (gcnDecoderResultState.value.startsWith("GCN-ISA:OK")) {
+                    gcnDecoderResultState.value
+                } else {
+                    NativeRuntimeBridge.runGcnShaderDecoderTest()
+                }
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val report = Ps4LaunchPreflight.buildReport(
                     stateNow, vfsNow, sysNow,
                     "$jitNow | $hleNow",
                     vaNow, trapNow, vkNow,
-                    "$ps4VkNow | $pm4Now",
+                    "$ps4VkNow | $pm4Now | $gcnNow | ${vkTriangleResultState.value}",
                     spirvNow, vramBenchResultState.value, audioNow, pads.size,
                     selectedPkgState.value, inspectedBinState.value
                 )
@@ -470,6 +511,7 @@ class MainActivity : ComponentActivity() {
                     fastmemResultState.value = trapNow
                     hleKernelResultState.value = hleNow
                     gnmPm4ResultState.value = pm4Now
+                    gcnDecoderResultState.value = gcnNow
                     preflightReportTextState.value = report.reportText
                     Toast.makeText(this, "Preflight ${report.passedCount}/${report.totalCount} saved: ${outFile.name}", Toast.LENGTH_LONG).show()
                 }
@@ -678,8 +720,8 @@ class MainActivity : ComponentActivity() {
                     rootDir, currentState, currentNative,
                     "$currentJitCpu | ${fastmemResultState.value} | ${hleKernelResultState.value}",
                     currentGuestVa, currentVulkan,
-                    "$currentPs4Vk | ${spirvComputeResultState.value} | ${gnmPm4ResultState.value}",
-                    "${vulkanLoopStatsState.value} | ${vramBenchResultState.value}",
+                    "$currentPs4Vk | ${spirvComputeResultState.value} | ${gnmPm4ResultState.value} | ${gcnDecoderResultState.value}",
+                    "${vulkanLoopStatsState.value} | ${vkTriangleResultState.value} | ${vramBenchResultState.value}",
                     currentAudio, selectedPkgState.value, inspectedBinState.value, pads.size
                 )
                 val refreshed = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
@@ -938,6 +980,8 @@ private fun Pgps4HomeScreen(
     fastmemResult: String,
     hleKernelResult: String,
     gnmPm4Result: String,
+    gcnDecoderResult: String,
+    vkTriangleResult: String,
     vulkanInfo: String,
     vulkanPs4Compat: String,
     spirvComputeResult: String,
@@ -948,6 +992,8 @@ private fun Pgps4HomeScreen(
     preflightReportText: String,
     onSurfaceChanged: (Surface?) -> Unit,
     onToggleVulkanLoop: () -> Unit,
+    onRunVkTriangle: () -> Unit,
+    onRunGcnDecoder: () -> Unit,
     onRunSpirvCompute: () -> Unit,
     onRunFastmemTrap: () -> Unit,
     onRunHleKernelTest: () -> Unit,
@@ -1079,9 +1125,9 @@ private fun Pgps4HomeScreen(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(text = "Live 60fps Vulkan RenderPass", style = MaterialTheme.typography.titleMedium)
+                        Text(text = "Live Vulkan Surface (RenderPass + GraphicsPipeline)", style = MaterialTheme.typography.titleMedium)
                         AndroidView(
-                            modifier = Modifier.fillMaxWidth().height(110.dp),
+                            modifier = Modifier.fillMaxWidth().height(120.dp),
                             factory = { ctx ->
                                 SurfaceView(ctx).apply {
                                     holder.addCallback(object : SurfaceHolder.Callback {
@@ -1093,25 +1139,29 @@ private fun Pgps4HomeScreen(
                             }
                         )
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onToggleVulkanLoop) { Text(if (vulkanLoopRunning) "Stop RenderPass" else "Start 60fps Loop") }
-                            Button(onClick = onRunSpirvCompute) { Text("SPIR-V Compute") }
-                            Button(onClick = onRunVramBench) { Text("64MB VRAM") }
+                            Button(onClick = onToggleVulkanLoop) { Text(if (vulkanLoopRunning) "Stop Loop" else "60fps Loop") }
+                            Button(onClick = onRunVkTriangle) { Text("Draw RGB Tri") }
+                            Button(onClick = onRunSpirvCompute) { Text("SPIR-V Comp") }
+                        }
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onRunGcnDecoder) { Text("GCN Shader") }
+                            Button(onClick = onRunGnmPm4Test) { Text("GNM PM4") }
+                            Button(onClick = onRunHleKernelTest) { Text("HLE Kernel") }
                         }
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onRunFastmemTrap) { Text("Fastmem Trap") }
-                            Button(onClick = onRunHleKernelTest) { Text("HLE Kernel") }
-                            Button(onClick = onRunGnmPm4Test) { Text("GNM PM4") }
-                        }
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onRunVramBench) { Text("64MB VRAM") }
                             Button(onClick = onPlayAudioTone) { Text("48kHz Audio") }
-                            Button(onClick = onRefreshAll) { Text("Re-Probe HW") }
+                            Button(onClick = onRefreshAll) { Text("Re-Probe") }
                         }
                         Text(text = vulkanLoopStats, style = MaterialTheme.typography.bodySmall)
+                        Text(text = vkTriangleResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = spirvComputeResult, style = MaterialTheme.typography.bodySmall)
-                        Text(text = vramBenchResult, style = MaterialTheme.typography.bodySmall)
-                        Text(text = fastmemResult, style = MaterialTheme.typography.bodySmall)
-                        Text(text = hleKernelResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = gcnDecoderResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = gnmPm4Result, style = MaterialTheme.typography.bodySmall)
+                        Text(text = hleKernelResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = fastmemResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = vramBenchResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = audioInfo, style = MaterialTheme.typography.bodySmall)
 
                         Text(text = "Vulkan GPU", style = MaterialTheme.typography.titleMedium)

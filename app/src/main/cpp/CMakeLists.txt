@@ -6,6 +6,7 @@ add_library(
     SHARED
     pgps4_native.cpp
     pgps4_hle_core.cpp
+    pgps4_gpu_shader.cpp
 )
 
 find_library(
