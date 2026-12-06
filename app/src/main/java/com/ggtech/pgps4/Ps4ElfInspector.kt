@@ -3,12 +3,13 @@ package com.ggtech.pgps4
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.CRC32
+import java.util.zip.Inflater
 
 data class ElfSegmentInfo(
     val typeName: String,
@@ -65,7 +66,57 @@ data class Ps4BinaryInfo(
 
 object Ps4ElfInspector {
 
-    private val MODULE_REGEX = Regex("[A-Za-z0-9_.-]{3,48}\\.(?:sprx|prx)")
+    private data class SelfSegEntry(
+        val flags: Long,
+        val fileOffset: Long,
+        val compressedSize: Long,
+        val uncompressedSize: Long
+    ) {
+        val isEncrypted: Boolean get() = (flags and 0x2L) != 0L
+        val isCompressed: Boolean get() = (flags and 0x8L) != 0L
+        val hasBlocks: Boolean get() = (flags and 0x800L) != 0L
+        val phdrIndex: Int get() = ((flags ushr 20) and 0xFFFL).toInt()
+    }
+
+    private data class RawPhdr(
+        val index: Int,
+        val pType: Int,
+        val pFlags: Int,
+        val pOffset: Long,
+        val pVaddr: Long,
+        val pFilesz: Long,
+        val pMemsz: Long,
+        val pAlign: Long
+    )
+
+    private val MODULE_REGEX = Regex(
+        "(?:libSce[A-Za-z0-9_]{2,40}|libkernel(?:_[a-z]+)?|libSceLibcInternal|[A-Za-z0-9_.-]{3,48}\\.(?:sprx|prx))"
+    )
+
+    private fun readU16Le(buf: ByteArray, off: Int): Int {
+        return (buf[off].toInt() and 0xFF) or
+            ((buf[off + 1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun readU32Le(buf: ByteArray, off: Int): Int {
+        return (buf[off].toInt() and 0xFF) or
+            ((buf[off + 1].toInt() and 0xFF) shl 8) or
+            ((buf[off + 2].toInt() and 0xFF) shl 16) or
+            ((buf[off + 3].toInt() and 0xFF) shl 24)
+    }
+
+    private fun readU32Be(buf: ByteArray, off: Int): Int {
+        return ((buf[off].toInt() and 0xFF) shl 24) or
+            ((buf[off + 1].toInt() and 0xFF) shl 16) or
+            ((buf[off + 2].toInt() and 0xFF) shl 8) or
+            (buf[off + 3].toInt() and 0xFF)
+    }
+
+    private fun readU64Le(buf: ByteArray, off: Int): Long {
+        val lo = readU32Le(buf, off).toLong() and 0xFFFFFFFFL
+        val hi = readU32Le(buf, off + 4).toLong() and 0xFFFFFFFFL
+        return lo or (hi shl 32)
+    }
 
     private fun describeElfType(eType: Int): String = when (eType) {
         0x0001 -> "ET_REL"
@@ -124,17 +175,118 @@ object Ps4ElfInspector {
     private fun findEmbeddedElfOffset(buf: ByteArray, limit: Int, segCount: Int): Int {
         val expected = 0x20 + segCount * 0x20
         if (isElfAt(buf, expected, limit)) return expected
-        val scanEnd = (limit - 64).coerceAtMost(8192)
+        val scanEnd = (limit - 64).coerceAtMost(16384)
         for (i in 0x20..scanEnd step 4) {
             if (isElfAt(buf, i, limit)) return i
         }
         return -1
     }
 
+    private fun parseSelfSegments(buf: ByteArray, limit: Int, segCount: Int): List<SelfSegEntry> {
+        val list = mutableListOf<SelfSegEntry>()
+        val safeCount = segCount.coerceIn(0, 128)
+        for (i in 0 until safeCount) {
+            val pos = 0x20 + i * 0x20
+            if (pos + 0x20 > limit) break
+            list.add(
+                SelfSegEntry(
+                    flags = readU64Le(buf, pos),
+                    fileOffset = readU64Le(buf, pos + 8),
+                    compressedSize = readU64Le(buf, pos + 16),
+                    uncompressedSize = readU64Le(buf, pos + 24)
+                )
+            )
+        }
+        return list
+    }
+
+    private fun decompressZlib(input: ByteArray, expectedSize: Int): ByteArray {
+        val inflater = Inflater()
+        return try {
+            inflater.setInput(input)
+            val maxOut = 4 * 1024 * 1024
+            val out = ByteArrayOutputStream(expectedSize.coerceIn(1024, maxOut))
+            val chunk = ByteArray(16384)
+            var total = 0
+            while (!inflater.finished() && total < maxOut) {
+                val n = inflater.inflate(chunk)
+                if (n <= 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                } else {
+                    out.write(chunk, 0, n)
+                    total += n
+                }
+            }
+            out.toByteArray()
+        } catch (_: Exception) {
+            input
+        } finally {
+            inflater.end()
+        }
+    }
+
+    private fun readSegmentBytesFromFile(
+        file: File,
+        fileSize: Long,
+        isSelf: Boolean,
+        selfSegs: List<SelfSegEntry>,
+        phdr: RawPhdr
+    ): ByteArray? {
+        val maxRead = 4 * 1024 * 1024
+        return try {
+            if (isSelf) {
+                val seg = selfSegs.firstOrNull { it.hasBlocks && it.phdrIndex == phdr.index }
+                    ?: selfSegs.firstOrNull { it.phdrIndex == phdr.index && it.compressedSize > 0L }
+                    ?: return null
+                if (seg.isEncrypted || seg.fileOffset <= 0L || seg.compressedSize <= 0L) return null
+                if (seg.fileOffset >= fileSize) return null
+                val toRead = seg.compressedSize.coerceAtMost(fileSize - seg.fileOffset).coerceAtMost(maxRead.toLong()).toInt()
+                if (toRead <= 0) return null
+                val raw = ByteArray(toRead)
+                RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(seg.fileOffset)
+                    raf.readFully(raw)
+                }
+                if (seg.isCompressed) decompressZlib(raw, seg.uncompressedSize.toInt()) else raw
+            } else {
+                if (phdr.pOffset <= 0L || phdr.pFilesz <= 0L || phdr.pOffset >= fileSize) return null
+                val toRead = phdr.pFilesz.coerceAtMost(fileSize - phdr.pOffset).coerceAtMost(maxRead.toLong()).toInt()
+                if (toRead <= 0) return null
+                val raw = ByteArray(toRead)
+                RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(phdr.pOffset)
+                    raf.readFully(raw)
+                }
+                raw
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun extractModuleNames(buf: ByteArray, readBytes: Int): List<String> {
         if (readBytes <= 0) return emptyList()
         val text = String(buf, 0, readBytes, StandardCharsets.ISO_8859_1)
-        return MODULE_REGEX.findAll(text).map { it.value }.distinct().take(36).toList()
+        return MODULE_REGEX.findAll(text)
+            .map { it.value }
+            .filter { it.length >= 5 }
+            .distinct()
+            .take(48)
+            .toList()
+    }
+
+    private fun countDynamicTags(dynBytes: ByteArray): Pair<Int, Int> {
+        var tags = 0
+        var needed = 0
+        val maxEntries = (dynBytes.size / 16).coerceAtMost(512)
+        for (i in 0 until maxEntries) {
+            val pos = i * 16
+            val dTag = readU64Le(dynBytes, pos)
+            if (dTag == 0L) break
+            tags++
+            if (dTag == 1L || dTag == 0x6100000FL) needed++
+        }
+        return Pair(tags, needed)
     }
 
     private fun computeCrc32Hex(buf: ByteArray, len: Int): String {
@@ -150,9 +302,60 @@ object Ps4ElfInspector {
         return dir.listFiles()?.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
     }
 
+    fun extractDynlibBytes(file: File): ByteArray? {
+        if (!file.exists() || !file.isFile) return null
+        val fileSize = file.length()
+        if (fileSize < 64L) return null
+        val hdrSize = fileSize.coerceAtMost(65536L).toInt()
+        val hdr = ByteArray(hdrSize)
+        try {
+            file.inputStream().use { input ->
+                var off = 0
+                while (off < hdrSize) {
+                    val n = input.read(hdr, off, hdrSize - off)
+                    if (n <= 0) break
+                    off += n
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+
+        val isSelf = hdr[0] == 0x4F.toByte() && hdr[1] == 0x15.toByte() &&
+            hdr[2] == 0x3D.toByte() && hdr[3] == 0x1D.toByte()
+        val selfSegs = if (isSelf && hdrSize >= 0x20) parseSelfSegments(hdr, hdrSize, readU16Le(hdr, 0x18)) else emptyList()
+        val elfOff = if (isSelf) findEmbeddedElfOffset(hdr, hdrSize, selfSegs.size) else if (isElfAt(hdr, 0, hdrSize)) 0 else -1
+        if (elfOff < 0 || elfOff + 64 > hdrSize || hdr[elfOff + 4].toInt() != 2) return null
+
+        val phOff = readU64Le(hdr, elfOff + 32)
+        val phEntSize = readU16Le(hdr, elfOff + 54)
+        val phNum = readU16Le(hdr, elfOff + 56).coerceAtMost(64)
+        if (phEntSize < 56 || phOff <= 0L) return null
+
+        for (i in 0 until phNum) {
+            val pos = elfOff + phOff.toInt() + i * phEntSize
+            if (pos < 0 || pos + 56 > hdrSize) break
+            val pType = readU32Le(hdr, pos)
+            if (pType == 0x61000000) { // PT_SCE_DYNLIBDATA
+                val rawPh = RawPhdr(
+                    index = i,
+                    pType = pType,
+                    pFlags = readU32Le(hdr, pos + 4),
+                    pOffset = readU64Le(hdr, pos + 8),
+                    pVaddr = readU64Le(hdr, pos + 16),
+                    pFilesz = readU64Le(hdr, pos + 32),
+                    pMemsz = readU64Le(hdr, pos + 40),
+                    pAlign = readU64Le(hdr, pos + 48)
+                )
+                return readSegmentBytesFromFile(file, fileSize, isSelf, selfSegs, rawPh)
+            }
+        }
+        return null
+    }
+
     private fun parseBytes(
         name: String,
-        filePath: String?,
+        file: File?,
         iconPath: String?,
         sizeBytes: Long,
         sample: ByteArray,
@@ -163,25 +366,33 @@ object Ps4ElfInspector {
         val crcHex = computeCrc32Hex(sample, readBytes.coerceAtMost(65536))
         if (readBytes < 4) {
             return Ps4BinaryInfo(
-                name, filePath, iconPath, sizeBytes, crcHex, "Empty/Short", "0x00000000",
+                name, file?.absolutePath, iconPath, sizeBytes, crcHex, "Empty/Short", "0x00000000",
                 "-", "-", "-", 0, 0, 0, 0, 0L, 0L, 0L, emptyList(), sfoTitle, sfoTitleId, emptyList()
             )
         }
 
-        val magicBe = ByteBuffer.wrap(sample, 0, 4).order(ByteOrder.BIG_ENDIAN).int
-        val magicHex = String.format(Locale.US, "0x%08X", magicBe)
+        val magicHex = String.format(Locale.US, "0x%08X", readU32Be(sample, 0))
         val isSelf = sample[0] == 0x4F.toByte() && sample[1] == 0x15.toByte() &&
             sample[2] == 0x3D.toByte() && sample[3] == 0x1D.toByte()
         val isRawElf = isElfAt(sample, 0, readBytes)
 
+        var selfSegs = emptyList<SelfSegEntry>()
         var selfSegments = 0
         val elfOffset: Int
         val formatLabel: String
 
         if (isSelf) {
-            formatLabel = "PS4 SELF/FSELF"
             if (readBytes >= 0x1A) {
-                selfSegments = ByteBuffer.wrap(sample, 0x18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                selfSegments = readU16Le(sample, 0x18)
+                selfSegs = parseSelfSegments(sample, readBytes, selfSegments)
+            }
+            val dataSegs = selfSegs.filter { it.hasBlocks }
+            val anyEnc = dataSegs.any { it.isEncrypted }
+            val anyComp = dataSegs.any { it.isCompressed }
+            formatLabel = when {
+                anyEnc -> "PS4 SELF (Encrypted)"
+                anyComp -> "PS4 FSELF (zlib)"
+                else -> "PS4 FSELF"
             }
             elfOffset = findEmbeddedElfOffset(sample, readBytes, selfSegments)
         } else if (isRawElf) {
@@ -203,39 +414,36 @@ object Ps4ElfInspector {
         var dynTagCount = 0
         var sceNeededCount = 0
         val parsedSegments = mutableListOf<ElfSegmentInfo>()
+        val rawPhdrs = mutableListOf<RawPhdr>()
         var minVa = Long.MAX_VALUE
         var maxVa = 0L
         var totalLoadMem = 0L
 
         if (elfOffset >= 0 && elfOffset + 64 <= readBytes) {
-            val bb = ByteBuffer.wrap(sample, elfOffset, 64).order(ByteOrder.LITTLE_ENDIAN)
             val is64 = sample[elfOffset + 4].toInt() == 2
-            elfType = describeElfType(bb.getShort(16).toInt() and 0xFFFF)
-            elfMachine = describeMachine(bb.getShort(18).toInt() and 0xFFFF)
+            elfType = describeElfType(readU16Le(sample, elfOffset + 16))
+            elfMachine = describeMachine(readU16Le(sample, elfOffset + 18))
             if (is64) {
-                val entry = bb.getLong(24)
-                val phOff = bb.getLong(32)
-                val phEntSize = bb.getShort(54).toInt() and 0xFFFF
-                phNum = bb.getShort(56).toInt() and 0xFFFF
+                val entry = readU64Le(sample, elfOffset + 24)
+                val phOff = readU64Le(sample, elfOffset + 32)
+                val phEntSize = readU16Le(sample, elfOffset + 54)
+                phNum = readU16Le(sample, elfOffset + 56)
                 entryHex = String.format(Locale.US, "0x%X", entry)
-
-                var dynFileOff = -1L
-                var dynFileSize = 0L
 
                 if (phEntSize >= 56 && phOff > 0L && phOff < readBytes.toLong()) {
                     val basePh = elfOffset + phOff.toInt()
-                    val count = phNum.coerceAtMost(48)
+                    val count = phNum.coerceAtMost(64)
                     for (i in 0 until count) {
                         val off = basePh + i * phEntSize
                         if (off < 0 || off + 56 > readBytes) break
-                        val phBb = ByteBuffer.wrap(sample, off, 56).order(ByteOrder.LITTLE_ENDIAN)
-                        val pType = phBb.getInt(0)
-                        val pFlags = phBb.getInt(4)
-                        val pOffset = phBb.getLong(8)
-                        val pVaddr = phBb.getLong(16)
-                        val pFilesz = phBb.getLong(32).coerceAtLeast(0L)
-                        val pMemsz = phBb.getLong(40).coerceAtLeast(0L)
-                        val pAlign = phBb.getLong(48).coerceAtLeast(0L)
+                        val pType = readU32Le(sample, off)
+                        val pFlags = readU32Le(sample, off + 4)
+                        val pOffset = readU64Le(sample, off + 8)
+                        val pVaddr = readU64Le(sample, off + 16)
+                        val pFilesz = readU64Le(sample, off + 32).coerceAtLeast(0L)
+                        val pMemsz = readU64Le(sample, off + 40).coerceAtLeast(0L)
+                        val pAlign = readU64Le(sample, off + 48).coerceAtLeast(0L)
+                        rawPhdrs.add(RawPhdr(i, pType, pFlags, pOffset, pVaddr, pFilesz, pMemsz, pAlign))
                         parsedSegments.add(
                             ElfSegmentInfo(describePhType(pType), formatPhFlags(pFlags), pVaddr, pMemsz, pFilesz, pAlign)
                         )
@@ -244,39 +452,43 @@ object Ps4ElfInspector {
                             val endVa = pVaddr + pMemsz
                             if (endVa > maxVa) maxVa = endVa
                             totalLoadMem += pMemsz
-                        } else if (pType == 2 && pOffset > 0L && pFilesz >= 16L) {
-                            dynFileOff = pOffset
-                            dynFileSize = pFilesz
-                        }
-                    }
-                }
-
-                if (dynFileOff > 0L && dynFileSize >= 16L) {
-                    val startAbs = elfOffset + dynFileOff.toInt()
-                    val maxEntries = (dynFileSize / 16L).coerceAtMost(256L).toInt()
-                    if (startAbs > 0 && startAbs + 16 <= readBytes) {
-                        for (i in 0 until maxEntries) {
-                            val pos = startAbs + i * 16
-                            if (pos + 16 > readBytes) break
-                            val dTag = ByteBuffer.wrap(sample, pos, 16).order(ByteOrder.LITTLE_ENDIAN).getLong(0)
-                            if (dTag == 0L) break
-                            dynTagCount++
-                            if (dTag == 1L || dTag == 0x6100000FL) sceNeededCount++
                         }
                     }
                 }
             } else {
-                entryHex = String.format(Locale.US, "0x%X", bb.getInt(24).toLong() and 0xFFFFFFFFL)
-                phNum = bb.getShort(44).toInt() and 0xFFFF
+                entryHex = String.format(Locale.US, "0x%X", readU32Le(sample, elfOffset + 24).toLong() and 0xFFFFFFFFL)
+                phNum = readU16Le(sample, elfOffset + 44)
             }
+        }
+
+        // Parse PT_DYNAMIC and PT_SCE_DYNLIBDATA from actual file segments (works for FSELF + ELF64)
+        val modulesSet = LinkedHashSet<String>()
+        if (file != null && rawPhdrs.isNotEmpty()) {
+            val dynPh = rawPhdrs.firstOrNull { it.pType == 2 }
+            if (dynPh != null) {
+                readSegmentBytesFromFile(file, sizeBytes, isSelf, selfSegs, dynPh)?.let { dynBytes ->
+                    val (t, n) = countDynamicTags(dynBytes)
+                    dynTagCount = t
+                    sceNeededCount = n
+                }
+            }
+            val dynlibPh = rawPhdrs.firstOrNull { it.pType == 0x61000000 }
+            if (dynlibPh != null) {
+                readSegmentBytesFromFile(file, sizeBytes, isSelf, selfSegs, dynlibPh)?.let { dynlibBytes ->
+                    modulesSet.addAll(extractModuleNames(dynlibBytes, dynlibBytes.size))
+                }
+            }
+        }
+        if (modulesSet.isEmpty()) {
+            modulesSet.addAll(extractModuleNames(sample, readBytes))
         }
 
         if (minVa == Long.MAX_VALUE) minVa = 0L
         return Ps4BinaryInfo(
-            name, filePath, iconPath, sizeBytes, crcHex, formatLabel, magicHex,
+            name, file?.absolutePath, iconPath, sizeBytes, crcHex, formatLabel, magicHex,
             elfType, elfMachine, entryHex, phNum, selfSegments, dynTagCount, sceNeededCount,
             minVa, maxVa, totalLoadMem, parsedSegments, sfoTitle, sfoTitleId,
-            extractModuleNames(sample, readBytes)
+            modulesSet.toList()
         )
     }
 
@@ -287,7 +499,7 @@ object Ps4ElfInspector {
         iconPath: String? = null
     ): Ps4BinaryInfo {
         val size = if (file.exists() && file.isFile) file.length().coerceAtLeast(0L) else 0L
-        val sampleSize = size.coerceAtMost(524288L).toInt().coerceAtLeast(0)
+        val sampleSize = size.coerceAtMost(262144L).toInt().coerceAtLeast(0)
         val sample = ByteArray(sampleSize)
         var read = 0
         if (sampleSize > 0) {
@@ -304,7 +516,7 @@ object Ps4ElfInspector {
             } catch (_: Exception) {
             }
         }
-        return parseBytes(file.name, file.absolutePath, iconPath, size, sample, read, sfoTitle, sfoTitleId)
+        return parseBytes(file.name, file, iconPath, size, sample, read, sfoTitle, sfoTitleId)
     }
 
     fun inspectUri(resolver: ContentResolver, uri: Uri): Ps4BinaryInfo {

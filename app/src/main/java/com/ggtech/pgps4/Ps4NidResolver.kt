@@ -92,18 +92,32 @@ object Ps4NidResolver {
     fun scanFileForKnownNids(file: File): List<OrbisNidEntry> {
         if (!file.exists() || !file.isFile || file.length() <= 0L) return emptyList()
         return try {
-            val maxBytes = file.length().coerceAtMost(1048576L).toInt()
-            val buf = ByteArray(maxBytes)
-            var total = 0
+            // 1. Prefer decompressed PT_SCE_DYNLIBDATA segment (contains PS4 NID#lib#mod strings)
+            val dynlib = Ps4ElfInspector.extractDynlibBytes(file)
+            if (dynlib != null && dynlib.isNotEmpty()) {
+                val dynText = String(dynlib, StandardCharsets.ISO_8859_1)
+                val dynMatches = knownNidTable.filter { dynText.contains(it.nid) }
+                if (dynMatches.isNotEmpty()) return dynMatches
+            }
+
+            // 2. Fallback: stream-scan raw file up to 8MB
+            val found = LinkedHashSet<OrbisNidEntry>()
+            val chunk = ByteArray(1024 * 1024)
+            var scanned = 0L
             file.inputStream().use { input ->
-                while (total < maxBytes) {
-                    val n = input.read(buf, total, maxBytes - total)
+                while (scanned < 8L * 1024L * 1024L) {
+                    val n = input.read(chunk)
                     if (n <= 0) break
-                    total += n
+                    val text = String(chunk, 0, n, StandardCharsets.ISO_8859_1)
+                    for (entry in knownNidTable) {
+                        if (!found.contains(entry) && text.contains(entry.nid)) {
+                            found.add(entry)
+                        }
+                    }
+                    scanned += n
                 }
             }
-            val text = String(buf, 0, total, StandardCharsets.ISO_8859_1)
-            knownNidTable.filter { entry -> text.contains(entry.nid) }
+            found.toList()
         } catch (_: Exception) {
             emptyList()
         }
