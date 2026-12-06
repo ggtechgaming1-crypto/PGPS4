@@ -116,5 +116,9 @@ jobs:
         with:
           name: fexcore-android-arm64
           path: |
-            fex_build/FEXCore/Source/libFEXCore.a
+            fex_build/**/*.a
             fex_src/FEXCore/include/**
+            fex_build/include/**
+            fex_src/External/fmt/include/**
+            fex_src/FEXHeaderUtils/**
+            fex_src/External/unordered_dense/include/**

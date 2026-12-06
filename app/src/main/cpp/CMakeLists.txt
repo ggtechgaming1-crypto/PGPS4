@@ -41,8 +41,15 @@ target_sources(pgps4_native PRIVATE pgps4_fex_bridge.cpp)
 # Auto-detect prebuilt FEXCore ARM64 artifact
 set(PGPS4_FEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fexcore")
 if(EXISTS "${PGPS4_FEX_ROOT}/fex_build/FEXCore/Source/libFEXCore.a")
-    message(STATUS "PGPS4: Linking FEXCore ARM64 JIT static library")
+    message(STATUS "PGPS4: Linking FEXCore ARM64 JIT + dependencies")
+    file(GLOB_RECURSE PGPS4_FEX_LIBS "${PGPS4_FEX_ROOT}/fex_build/*.a")
     target_compile_definitions(pgps4_native PRIVATE PGPS4_ENABLE_FEX_JIT=1)
-    target_include_directories(pgps4_native PRIVATE "${PGPS4_FEX_ROOT}/fex_src/FEXCore/include")
-    target_link_libraries(pgps4_native "${PGPS4_FEX_ROOT}/fex_build/FEXCore/Source/libFEXCore.a")
+    target_include_directories(pgps4_native PRIVATE
+        "${PGPS4_FEX_ROOT}/fex_src/FEXCore/include"
+        "${PGPS4_FEX_ROOT}/fex_build/include"
+        "${PGPS4_FEX_ROOT}/fex_src/External/fmt/include"
+        "${PGPS4_FEX_ROOT}/fex_src/FEXHeaderUtils"
+        "${PGPS4_FEX_ROOT}/fex_src/External/unordered_dense/include"
+    )
+    target_link_libraries(pgps4_native -Wl,--start-group ${PGPS4_FEX_LIBS} -Wl,--end-group)
 endif()
