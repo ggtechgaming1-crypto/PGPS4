@@ -72,6 +72,50 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val fexBinPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null && hasStoragePermission()) {
+            Thread {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val res = FexRuntimeManager.installFexBinary(contentResolver, uri, rootDir)
+                runOnUiThread {
+                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(this, "Installed FEXLoader binary", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(this, "FEXLoader failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            }.start()
+        }
+    }
+
+    private val rootfsFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null && hasStoragePermission()) {
+            Thread {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val res = FexRuntimeManager.copyTreeToRootfs(contentResolver, treeUri, rootDir)
+                runOnUiThread {
+                    runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                    res.fold(
+                        onSuccess = { count ->
+                            Toast.makeText(this, "Copied $count RootFS files", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(this, "RootFS copy failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            }.start()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         refreshPermissionAndFiles()
@@ -94,6 +138,8 @@ class MainActivity : ComponentActivity() {
                         pkgItems = pkgItemsState.value,
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
+                        onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
+                        onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
                 }
@@ -294,6 +340,8 @@ private fun Pgps4HomeScreen(
     pkgItems: List<PkgInfo>,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
+    onPickFexBinClick: () -> Unit,
+    onPickRootfsClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -302,7 +350,7 @@ private fun Pgps4HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
@@ -317,6 +365,15 @@ private fun Pgps4HomeScreen(
                 }
                 Button(onClick = onRefreshPkgs) {
                     Text("Refresh")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onPickFexBinClick) {
+                    Text("Load FEXLoader")
+                }
+                Button(onClick = onPickRootfsClick) {
+                    Text("Load RootFS")
                 }
             }
 
