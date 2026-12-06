@@ -19,20 +19,35 @@ jobs:
         run: |
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/FEX-Emu/FEX.git fex_src
 
+      - name: Patch FEX CMake for Android NDK
+        run: |
+          python3 - << 'PY'
+          with open("fex_src/CMakeLists.txt", "r") as f:
+              s = f.read()
+          s = s.replace(
+              'CMAKE_SYSTEM_NAME STREQUAL "Linux"',
+              '(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")'
+          )
+          with open("fex_src/CMakeLists.txt", "w") as f:
+              f.write(s)
+          print("Patched fex_src/CMakeLists.txt for Android")
+          PY
+
       - name: Configure FEXCore for Android ARM64 (NDK)
         run: |
-          NDK_PATH="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/27.0.12077973}"
+          NDK_PATH="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/27.3.13750724}"
           cmake -S fex_src -B fex_build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_PLATFORM=android-28 \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTS=OFF \
             -DENABLE_LTO=OFF \
             -DENABLE_JEMALLOC=OFF \
             -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF \
             -DBUILD_FEXCONFIG=OFF \
-            -DBUILD_THUNKS=OFF
+            -DBUILD_THUNKS=OFF \
+            -DENABLE_GDB_SYMBOLS=OFF
 
       - name: Build FEXCore Static Library
         run: |
