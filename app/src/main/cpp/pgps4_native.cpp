@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <sys/utsname.h>
 #include <sys/statvfs.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
@@ -9,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
+#include <set>
+#include <string>
 #include <vector>
 
 #define VK_NO_PROTOTYPES
@@ -54,6 +57,38 @@ static int countProcSelfMaps() {
     }
     std::fclose(fp);
     return lines;
+}
+
+static std::string readArm64CpuFeatures() {
+    FILE* fp = std::fopen("/proc/cpuinfo", "r");
+    if (!fp) return "cpuinfo:unreadable";
+    char line[1024];
+    std::string rawFeatures;
+    while (std::fgets(line, sizeof(line), fp) != nullptr) {
+        if (std::strncmp(line, "Features", 8) == 0) {
+            const char* colon = std::strchr(line, ':');
+            if (colon != nullptr) {
+                rawFeatures = std::string(" ") + (colon + 1) + " ";
+            }
+            break;
+        }
+    }
+    std::fclose(fp);
+    if (rawFeatures.empty()) return "cpuinfo:no_features_line";
+
+    const char* wanted[] = {
+        "asimd", "aes", "pmull", "sha2", "crc32", "atomics", "fphp", "asimddp", "flagm", "frint"
+    };
+    std::string found;
+    for (const char* feat : wanted) {
+        std::string token = std::string(" ") + feat + " ";
+        if (rawFeatures.find(token) != std::string::npos ||
+            rawFeatures.find(std::string(" ") + feat + "\n") != std::string::npos) {
+            if (!found.empty()) found += ",";
+            found += feat;
+        }
+    }
+    return found.empty() ? "none" : found;
 }
 
 static const char* vkDeviceTypeName(VkPhysicalDeviceType type) {
@@ -102,6 +137,50 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectSystem(JNIEnv* env, jobje
         ashmem,
         shm,
         release
+    );
+    return env->NewStringUTF(buf);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectJitAndCpu(JNIEnv* env, jobject /* thiz */) {
+    long pageSize = sysconf(_SC_PAGESIZE);
+    if (pageSize <= 0) pageSize = 4096;
+
+    int wxOk = 0;
+    int wxErr = 0;
+    void* pWx = mmap(nullptr, static_cast<size_t>(pageSize), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pWx != MAP_FAILED) {
+        if (mprotect(pWx, static_cast<size_t>(pageSize), PROT_READ | PROT_EXEC) == 0) {
+            wxOk = 1;
+        } else {
+            wxErr = errno;
+        }
+        munmap(pWx, static_cast<size_t>(pageSize));
+    } else {
+        wxErr = errno;
+    }
+
+    int rwxOk = 0;
+    int rwxErr = 0;
+    void* pRwx = mmap(nullptr, static_cast<size_t>(pageSize), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pRwx != MAP_FAILED) {
+        rwxOk = 1;
+        munmap(pRwx, static_cast<size_t>(pageSize));
+    } else {
+        rwxErr = errno;
+    }
+
+    std::string cpuFeats = readArm64CpuFeatures();
+    char buf[768];
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "JIT W^X(mprotect):%s(e:%d) | JIT RWX(mmap):%s(e:%d)\nARM64 ISA: %s",
+        wxOk ? "OK" : "DENIED",
+        wxErr,
+        rwxOk ? "OK" : "DENIED",
+        rwxErr,
+        cpuFeats.c_str()
     );
     return env->NewStringUTF(buf);
 }
@@ -273,6 +352,107 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectVulkan(JNIEnv* env, jobje
         hasCompute ? 1 : 0,
         hasTransfer ? 1 : 0,
         devCount
+    );
+
+    if (destroyInst) destroyInst(instance, nullptr);
+    dlclose(vkLib);
+    return env->NewStringUTF(out);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectVulkanPs4Compat(JNIEnv* env, jobject /* thiz */) {
+    void* vkLib = dlopen("libvulkan.so", RTLD_NOW);
+    if (!vkLib) return env->NewStringUTF("PS4-Vulkan:Unavailable");
+
+    auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vkLib, "vkGetInstanceProcAddr"));
+    auto createInst = getProc ? reinterpret_cast<PFN_vkCreateInstance>(getProc(nullptr, "vkCreateInstance")) : nullptr;
+    if (!createInst) {
+        dlclose(vkLib);
+        return env->NewStringUTF("PS4-Vulkan:NoCreateInstance");
+    }
+
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "PGPS4";
+    appInfo.apiVersion = VK_API_VERSION_1_1;
+
+    VkInstanceCreateInfo createInfo{};
+    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    createInfo.pApplicationInfo = &appInfo;
+
+    VkInstance instance = VK_NULL_HANDLE;
+    if (createInst(&createInfo, nullptr, &instance) != VK_SUCCESS || instance == VK_NULL_HANDLE) {
+        dlclose(vkLib);
+        return env->NewStringUTF("PS4-Vulkan:InstanceFailed");
+    }
+
+    auto destroyInst = reinterpret_cast<PFN_vkDestroyInstance>(getProc(instance, "vkDestroyInstance"));
+    auto enumDevs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(getProc(instance, "vkEnumeratePhysicalDevices"));
+    auto getFeats = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(getProc(instance, "vkGetPhysicalDeviceFeatures"));
+    auto enumExts = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(getProc(instance, "vkEnumerateDeviceExtensionProperties"));
+
+    if (!enumDevs || !getFeats || !enumExts) {
+        if (destroyInst) destroyInst(instance, nullptr);
+        dlclose(vkLib);
+        return env->NewStringUTF("PS4-Vulkan:MissingProcs");
+    }
+
+    uint32_t devCount = 0;
+    enumDevs(instance, &devCount, nullptr);
+    if (devCount == 0) {
+        if (destroyInst) destroyInst(instance, nullptr);
+        dlclose(vkLib);
+        return env->NewStringUTF("PS4-Vulkan:NoDevices");
+    }
+
+    std::vector<VkPhysicalDevice> devs(devCount);
+    enumDevs(instance, &devCount, devs.data());
+
+    VkPhysicalDeviceFeatures f{};
+    getFeats(devs[0], &f);
+
+    uint32_t extCount = 0;
+    enumExts(devs[0], nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> extProps(extCount);
+    if (extCount > 0) {
+        enumExts(devs[0], nullptr, &extCount, extProps.data());
+    }
+    std::set<std::string> exts;
+    for (const auto& ep : extProps) {
+        exts.insert(ep.extensionName);
+    }
+
+    auto hasExt = [&](const char* name) -> int {
+        return exts.find(name) != exts.end() ? 1 : 0;
+    };
+
+    char out[1024];
+    std::snprintf(
+        out,
+        sizeof(out),
+        "Features: BCn:%d Geom:%d Tess:%d IndBlend:%d LogicOp:%d DepthClamp:%d Wire:%d Aniso:%d Int64:%d Int16:%d\n"
+        "Exts(%u): Swap:%d DynRend:%d ExtDyn:%d PushDesc:%d BorderCol:%d StencilExp:%d Timeline:%d BDA:%d Robust2:%d ColWrite:%d",
+        f.textureCompressionBC ? 1 : 0,
+        f.geometryShader ? 1 : 0,
+        f.tessellationShader ? 1 : 0,
+        f.independentBlend ? 1 : 0,
+        f.logicOp ? 1 : 0,
+        f.depthClamp ? 1 : 0,
+        f.fillModeNonSolid ? 1 : 0,
+        f.samplerAnisotropy ? 1 : 0,
+        f.shaderInt64 ? 1 : 0,
+        f.shaderInt16 ? 1 : 0,
+        extCount,
+        hasExt("VK_KHR_swapchain"),
+        hasExt("VK_KHR_dynamic_rendering"),
+        hasExt("VK_EXT_extended_dynamic_state"),
+        hasExt("VK_KHR_push_descriptor"),
+        hasExt("VK_EXT_custom_border_color"),
+        hasExt("VK_EXT_shader_stencil_export"),
+        hasExt("VK_KHR_timeline_semaphore"),
+        hasExt("VK_KHR_buffer_device_address"),
+        hasExt("VK_EXT_robustness2"),
+        hasExt("VK_EXT_color_write_enable")
     );
 
     if (destroyInst) destroyInst(instance, nullptr);

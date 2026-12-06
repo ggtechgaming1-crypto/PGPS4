@@ -21,6 +21,15 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun inspectJitAndCpu(): String {
+        if (!loaded) return "JIT/CPU:NativeNotLoaded"
+        return try {
+            nativeInspectJitAndCpu()
+        } catch (t: Throwable) {
+            "JIT/CPU:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try {
@@ -48,8 +57,19 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun inspectVulkanPs4Compat(): String {
+        if (!loaded) return "PS4-Vulkan:NativeNotLoaded"
+        return try {
+            nativeInspectVulkanPs4Compat()
+        } catch (t: Throwable) {
+            "PS4-Vulkan:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     private external fun nativeInspectSystem(): String
+    private external fun nativeInspectJitAndCpu(): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String
+    private external fun nativeInspectVulkanPs4Compat(): String
 }

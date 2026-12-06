@@ -138,6 +138,7 @@ object FexRuntimeManager {
   "backend": "fex",
   "threads": $safeThreads,
   "pkg_dir": "/sdcard/PGPS4/pkg",
+  "games_dir": "/sdcard/PGPS4/games",
   "extracted_dir": "/sdcard/PGPS4/extracted",
   "rootfs_dir": "/sdcard/PGPS4/runtime/fex/rootfs",
   "fex_binary": "/sdcard/PGPS4/runtime/fex/bin/FEXLoader",
@@ -256,8 +257,12 @@ object FexRuntimeManager {
         pgps4Root: File,
         state: FexRuntimeState,
         nativeInfo: String,
+        jitCpuInfo: String,
         vulkanInfo: String,
-        selectedPkg: PkgInfo?
+        vulkanPs4Compat: String,
+        selectedPkg: PkgInfo?,
+        inspectedBin: Ps4BinaryInfo?,
+        gamepadCount: Int
     ): String {
         val logsDir = File(pgps4Root, "runtime/fex/logs")
         if (!logsDir.exists()) logsDir.mkdirs()
@@ -265,6 +270,11 @@ object FexRuntimeManager {
         val stamp = nowStamp()
         val pkgSummary = if (selectedPkg != null) {
             "${selectedPkg.name} (${selectedPkg.formattedSize()}, ${selectedPkg.magicHex}, inBounds=${selectedPkg.tableOffsetInBounds}, entries=${selectedPkg.parsedEntries.size}, title=${selectedPkg.sfoTitle ?: selectedPkg.detectedTitleId ?: "none"})"
+        } else {
+            "none"
+        }
+        val binSummary = if (inspectedBin != null) {
+            "${inspectedBin.name} (${inspectedBin.format}, ${inspectedBin.elfMachine}/${inspectedBin.elfType}, entry=${inspectedBin.entryPointHex}, mods=${inspectedBin.detectedModules.size})"
         } else {
             "none"
         }
@@ -276,9 +286,13 @@ object FexRuntimeManager {
             appendLine("SDCardExec: ${state.nativeExecCheck} | ${state.sdcardNoExecInfo}")
             appendLine("InternalExec: ${state.internalExecCheck} | ${state.internalNoExecInfo}")
             appendLine("System: $nativeInfo")
+            appendLine("JIT/ISA: ${jitCpuInfo.replace("\n", " | ")}")
             appendLine("Vulkan: ${vulkanInfo.replace("\n", " | ")}")
+            appendLine("PS4-VK: ${vulkanPs4Compat.replace("\n", " | ")}")
+            appendLine("Gamepads: $gamepadCount")
             appendLine("RootFS: entries=${state.rootfsEntryCount}, size=${state.formattedRootfsSize()}, subdirs=${state.rootfsSubdirsPresent.joinToString(",")}")
             appendLine("SelectedPKG: $pkgSummary")
+            appendLine("InspectedBIN: $binSummary")
         }
         probeLog.appendText("$block\n")
         return "[$stamp] Snapshot written to probe.log"
@@ -286,6 +300,7 @@ object FexRuntimeManager {
 
     fun ensureAndInspect(pgps4Root: File, appFilesDir: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
+        val gamesDir = File(pgps4Root, "games")
         val extractedDir = File(pgps4Root, "extracted")
         val fexRoot = File(pgps4Root, "runtime/fex")
         val binDir = File(fexRoot, "bin")
@@ -295,6 +310,7 @@ object FexRuntimeManager {
         val internalBinDir = File(appFilesDir, "runtime/fex/bin")
 
         if (!pkgDir.exists()) pkgDir.mkdirs()
+        if (!gamesDir.exists()) gamesDir.mkdirs()
         if (!extractedDir.exists()) extractedDir.mkdirs()
         if (!binDir.exists()) binDir.mkdirs()
         if (!rootfsDir.exists()) rootfsDir.mkdirs()
@@ -339,13 +355,13 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(3200)
+            probeLog.readText().trim().takeLast(3600)
         } else {
             "Probe not run yet."
         }
         val stderrLog = File(logsDir, "fex_stderr.log")
         val stderrText = if (stderrLog.exists() && stderrLog.length() > 0L) {
-            stderrLog.readText().trim().takeLast(1600)
+            stderrLog.readText().trim().takeLast(1800)
         } else {
             "fex_stderr.log empty."
         }
