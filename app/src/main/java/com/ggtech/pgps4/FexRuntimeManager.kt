@@ -17,6 +17,7 @@ data class FexRuntimeState(
     val isArm64Device: Boolean,
     val pkgDirReady: Boolean,
     val fexConfigReady: Boolean,
+    val fexConfigContent: String,
     val configuredThreads: Int,
     val fexBinaryPresent: Boolean,
     val fexBinaryExecutable: Boolean,
@@ -71,6 +72,26 @@ object FexRuntimeManager {
 
     private fun nowStamp(): String {
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    }
+
+    private fun describeExitCode(code: Int): String {
+        if (code == 0) return "OK(0)"
+        if (code > 128) {
+            val sig = code - 128
+            val sigName = when (sig) {
+                4 -> "SIGILL"
+                6 -> "SIGABRT"
+                7 -> "SIGBUS"
+                8 -> "SIGFPE"
+                9 -> "SIGKILL"
+                11 -> "SIGSEGV"
+                13 -> "SIGPIPE"
+                15 -> "SIGTERM"
+                else -> "SIG$sig"
+            }
+            return "Exit $code ($sigName)"
+        }
+        return "Exit $code"
     }
 
     private fun measureDirectoryBytes(dir: File): Long {
@@ -184,6 +205,15 @@ object FexRuntimeManager {
             }
         }
         val activeThreads = readConfiguredThreads(configFile, defaultThreads)
+        val configText = if (configFile.exists() && configFile.length() > 0L) {
+            try {
+                configFile.readText().trim()
+            } catch (_: Exception) {
+                "Unable to read fex_default.json"
+            }
+        } else {
+            "fex_default.json missing"
+        }
 
         val fexBinary = File(binDir, "FEXLoader")
         if (fexBinary.exists() && !fexBinary.canExecute()) {
@@ -195,7 +225,7 @@ object FexRuntimeManager {
 
         val probeLog = File(logsDir, "probe.log")
         val fullLogText = if (probeLog.exists() && probeLog.length() > 0L) {
-            probeLog.readText().trim().takeLast(2200)
+            probeLog.readText().trim().takeLast(2400)
         } else {
             "Probe not run yet."
         }
@@ -223,6 +253,7 @@ object FexRuntimeManager {
             isArm64Device = abis.contains("arm64-v8a"),
             pkgDirReady = pkgDir.exists() && pkgDir.isDirectory,
             fexConfigReady = configFile.exists() && configFile.length() > 0L,
+            fexConfigContent = configText,
             configuredThreads = activeThreads,
             fexBinaryPresent = fexBinary.exists() && fexBinary.isFile && fexBinary.length() > 0L,
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
@@ -278,9 +309,10 @@ object FexRuntimeManager {
                 msg
             } else {
                 val code = process.exitValue()
+                val exitDesc = describeExitCode(code)
                 val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
                 val label = listOfNotNull(argFlag, extraArg).joinToString(" ").ifEmpty { "no-args" }
-                val msg = "[$stamp] Exit $code ($label): ${firstLine.take(70)}"
+                val msg = "[$stamp] $exitDesc ($label): ${firstLine.take(65)}"
                 probeLog.appendText("$msg\nNativeExec: $execInfo\n$output\n")
                 msg
             }

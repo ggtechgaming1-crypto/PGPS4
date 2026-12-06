@@ -434,6 +434,7 @@ private fun Pgps4HomeScreen(
     onRefreshPkgs: () -> Unit
 ) {
     var activeSection by remember { mutableStateOf("games") }
+    var showConfigJson by remember { mutableStateOf(false) }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -493,14 +494,17 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onSyncConfigClick) {
                             Text("Sync Config")
                         }
+                        Button(onClick = { showConfigJson = !showConfigJson }) {
+                            Text(if (showConfigJson) "Hide Cfg" else "View Cfg")
+                        }
                         Button(onClick = { onProbeFexClick("--version", null) }) {
                             Text("Probe --ver")
                         }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onProbeFexClick("--help", null) }) {
                             Text("Probe --help")
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { onProbeFexClick(null, null) }) {
                             Text("Run Bare")
                         }
@@ -514,6 +518,12 @@ private fun Pgps4HomeScreen(
                                 Text("Probe Target")
                             }
                         }
+                    }
+                    if (showConfigJson) {
+                        Text(
+                            text = runtimeState?.fexConfigContent ?: "Config unavailable",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
 
