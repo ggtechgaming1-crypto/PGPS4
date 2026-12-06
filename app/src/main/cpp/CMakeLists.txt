@@ -15,5 +15,6 @@ find_library(
 target_link_libraries(
     pgps4_native
     ${log-lib}
+    android
     dl
 )

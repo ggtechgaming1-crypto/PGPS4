@@ -9,9 +9,23 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+data class ElfSegmentInfo(
+    val typeName: String,
+    val flagsStr: String,
+    val vaddr: Long,
+    val memSize: Long,
+    val fileSize: Long,
+    val align: Long
+) {
+    fun summary(): String {
+        return "$typeName [$flagsStr] va:0x${java.lang.Long.toHexString(vaddr)} mem:${memSize}B file:${fileSize}B"
+    }
+}
+
 data class Ps4BinaryInfo(
     val name: String,
     val filePath: String?,
+    val iconPath: String?,
     val sizeBytes: Long,
     val format: String,
     val magicHex: String,
@@ -20,6 +34,10 @@ data class Ps4BinaryInfo(
     val entryPointHex: String,
     val programHeaders: Int,
     val selfSegments: Int,
+    val loadVaddrMin: Long,
+    val loadVaddrMax: Long,
+    val totalLoadMemBytes: Long,
+    val segments: List<ElfSegmentInfo>,
     val sfoTitle: String?,
     val sfoTitleId: String?,
     val detectedModules: List<String>
@@ -32,6 +50,18 @@ data class Ps4BinaryInfo(
         } else {
             String.format(Locale.US, "%.2f MB", mb)
         }
+    }
+
+    fun formattedLoadFootprint(): String {
+        if (totalLoadMemBytes <= 0L) return "0 MB"
+        val mb = totalLoadMemBytes / (1024.0 * 1024.0)
+        return String.format(
+            Locale.US,
+            "%.2f MB (0x%X..0x%X)",
+            mb,
+            loadVaddrMin,
+            loadVaddrMax
+        )
     }
 }
 
@@ -62,6 +92,35 @@ object Ps4ElfInspector {
         }
     }
 
+    private fun describePhType(pType: Int): String {
+        return when (pType) {
+            0x00000000 -> "PT_NULL"
+            0x00000001 -> "PT_LOAD"
+            0x00000002 -> "PT_DYNAMIC"
+            0x00000003 -> "PT_INTERP"
+            0x00000004 -> "PT_NOTE"
+            0x00000006 -> "PT_PHDR"
+            0x00000007 -> "PT_TLS"
+            0x60000000 -> "PT_SCE_RELA"
+            0x61000000 -> "PT_SCE_DYNLIBDATA"
+            0x61000001 -> "PT_SCE_PROCPARAM"
+            0x61000002 -> "PT_SCE_MODULE_PARAM"
+            0x61000010 -> "PT_SCE_RELRO"
+            0x6474E550 -> "PT_GNU_EH_FRAME"
+            0x6474E551 -> "PT_GNU_STACK"
+            0x6FFFFF00 -> "PT_SCE_COMMENT"
+            0x6FFFFF01 -> "PT_SCE_VERSION"
+            else -> String.format(Locale.US, "0x%08X", pType)
+        }
+    }
+
+    private fun formatPhFlags(flags: Int): String {
+        val r = if ((flags and 0x4) != 0) 'R' else '-'
+        val w = if ((flags and 0x2) != 0) 'W' else '-'
+        val x = if ((flags and 0x1) != 0) 'X' else '-'
+        return "$r$w$x"
+    }
+
     private fun isElfAt(buf: ByteArray, offset: Int, limit: Int): Boolean {
         if (offset < 0 || offset + 4 > limit) return false
         return buf[offset] == 0x7F.toByte() &&
@@ -86,13 +145,14 @@ object Ps4ElfInspector {
         return MODULE_REGEX.findAll(text)
             .map { it.value }
             .distinct()
-            .take(24)
+            .take(36)
             .toList()
     }
 
     private fun parseBytes(
         name: String,
         filePath: String?,
+        iconPath: String?,
         sizeBytes: Long,
         sample: ByteArray,
         readBytes: Int,
@@ -103,6 +163,7 @@ object Ps4ElfInspector {
             return Ps4BinaryInfo(
                 name = name,
                 filePath = filePath,
+                iconPath = iconPath,
                 sizeBytes = sizeBytes,
                 format = "Empty/Short",
                 magicHex = "0x00000000",
@@ -111,6 +172,10 @@ object Ps4ElfInspector {
                 entryPointHex = "-",
                 programHeaders = 0,
                 selfSegments = 0,
+                loadVaddrMin = 0L,
+                loadVaddrMax = 0L,
+                totalLoadMemBytes = 0L,
+                segments = emptyList(),
                 sfoTitle = sfoTitle,
                 sfoTitleId = sfoTitleId,
                 detectedModules = emptyList()
@@ -153,6 +218,10 @@ object Ps4ElfInspector {
         var elfMachine = "-"
         var entryHex = "-"
         var phNum = 0
+        val parsedSegments = mutableListOf<ElfSegmentInfo>()
+        var minVa = Long.MAX_VALUE
+        var maxVa = 0L
+        var totalLoadMem = 0L
 
         if (elfOffset >= 0 && elfOffset + 64 <= readBytes) {
             val bb = ByteBuffer.wrap(sample, elfOffset, 64).order(ByteOrder.LITTLE_ENDIAN)
@@ -163,8 +232,42 @@ object Ps4ElfInspector {
             elfMachine = describeMachine(eMachVal)
             if (is64) {
                 val entry = bb.getLong(24)
-                entryHex = String.format(Locale.US, "0x%X", entry)
+                val phOff = bb.getLong(32)
+                val phEntSize = bb.getShort(54).toInt() and 0xFFFF
                 phNum = bb.getShort(56).toInt() and 0xFFFF
+                entryHex = String.format(Locale.US, "0x%X", entry)
+
+                if (phEntSize >= 56 && phOff > 0L && phOff < readBytes.toLong()) {
+                    val basePh = elfOffset + phOff.toInt()
+                    val count = phNum.coerceAtMost(48)
+                    for (i in 0 until count) {
+                        val off = basePh + i * phEntSize
+                        if (off < 0 || off + 56 > readBytes) break
+                        val phBb = ByteBuffer.wrap(sample, off, 56).order(ByteOrder.LITTLE_ENDIAN)
+                        val pType = phBb.getInt(0)
+                        val pFlags = phBb.getInt(4)
+                        val pVaddr = phBb.getLong(16)
+                        val pFilesz = phBb.getLong(32).coerceAtLeast(0L)
+                        val pMemsz = phBb.getLong(40).coerceAtLeast(0L)
+                        val pAlign = phBb.getLong(48).coerceAtLeast(0L)
+                        parsedSegments.add(
+                            ElfSegmentInfo(
+                                typeName = describePhType(pType),
+                                flagsStr = formatPhFlags(pFlags),
+                                vaddr = pVaddr,
+                                memSize = pMemsz,
+                                fileSize = pFilesz,
+                                align = pAlign
+                            )
+                        )
+                        if (pType == 1 && pMemsz > 0L) {
+                            if (pVaddr < minVa) minVa = pVaddr
+                            val endVa = pVaddr + pMemsz
+                            if (endVa > maxVa) maxVa = endVa
+                            totalLoadMem += pMemsz
+                        }
+                    }
+                }
             } else {
                 val entry = bb.getInt(24).toLong() and 0xFFFFFFFFL
                 entryHex = String.format(Locale.US, "0x%X", entry)
@@ -172,11 +275,13 @@ object Ps4ElfInspector {
             }
         }
 
+        if (minVa == Long.MAX_VALUE) minVa = 0L
         val modules = extractModuleNames(sample, readBytes)
 
         return Ps4BinaryInfo(
             name = name,
             filePath = filePath,
+            iconPath = iconPath,
             sizeBytes = sizeBytes,
             format = formatLabel,
             magicHex = magicHex,
@@ -185,15 +290,24 @@ object Ps4ElfInspector {
             entryPointHex = entryHex,
             programHeaders = phNum,
             selfSegments = selfSegments,
+            loadVaddrMin = minVa,
+            loadVaddrMax = maxVa,
+            totalLoadMemBytes = totalLoadMem,
+            segments = parsedSegments,
             sfoTitle = sfoTitle,
             sfoTitleId = sfoTitleId,
             detectedModules = modules
         )
     }
 
-    fun inspectFile(file: File, sfoTitle: String? = null, sfoTitleId: String? = null): Ps4BinaryInfo {
+    fun inspectFile(
+        file: File,
+        sfoTitle: String? = null,
+        sfoTitleId: String? = null,
+        iconPath: String? = null
+    ): Ps4BinaryInfo {
         val size = if (file.exists() && file.isFile) file.length().coerceAtLeast(0L) else 0L
-        val sampleSize = size.coerceAtMost(262144L).toInt().coerceAtLeast(0)
+        val sampleSize = size.coerceAtMost(524288L).toInt().coerceAtLeast(0)
         val sample = ByteArray(sampleSize)
         var read = 0
         if (sampleSize > 0) {
@@ -210,7 +324,7 @@ object Ps4ElfInspector {
             } catch (_: Exception) {
             }
         }
-        return parseBytes(file.name, file.absolutePath, size, sample, read, sfoTitle, sfoTitleId)
+        return parseBytes(file.name, file.absolutePath, iconPath, size, sample, read, sfoTitle, sfoTitleId)
     }
 
     fun inspectUri(resolver: ContentResolver, uri: Uri): Ps4BinaryInfo {
@@ -228,7 +342,7 @@ object Ps4ElfInspector {
         } catch (_: Exception) {
         }
 
-        val sample = ByteArray(262144)
+        val sample = ByteArray(524288)
         var read = 0
         try {
             resolver.openInputStream(uri)?.use { input ->
@@ -244,7 +358,7 @@ object Ps4ElfInspector {
         } catch (_: Exception) {
         }
 
-        return parseBytes(displayName, null, size, sample, read, null, null)
+        return parseBytes(displayName, null, null, size, sample, read, null, null)
     }
 
     fun scanUnpackedGames(gamesRoot: File): List<Ps4BinaryInfo> {
@@ -255,6 +369,8 @@ object Ps4ElfInspector {
             val eboot = File(dir, "eboot.bin")
             if (!eboot.exists() || !eboot.isFile) continue
             val sfoFile = File(dir, "sce_sys/param.sfo")
+            val iconFile = File(dir, "sce_sys/icon0.png")
+            val iconPath = if (iconFile.exists() && iconFile.isFile) iconFile.absolutePath else null
             val sfo = if (sfoFile.exists() && sfoFile.isFile && sfoFile.length() in 20L..(1024L * 1024L)) {
                 try {
                     ParamSfoParser.parse(sfoFile.readBytes())
@@ -264,7 +380,7 @@ object Ps4ElfInspector {
             } else {
                 null
             }
-            val info = inspectFile(eboot, sfo?.title, sfo?.titleId)
+            val info = inspectFile(eboot, sfo?.title, sfo?.titleId, iconPath)
             found.add(info.copy(name = "${dir.name}/eboot.bin"))
         }
         return found.sortedBy { it.name.lowercase() }

@@ -20,6 +20,8 @@ data class FexRuntimeState(
     val fexConfigReady: Boolean,
     val fexConfigContent: String,
     val configuredThreads: Int,
+    val tsoEnabled: Boolean,
+    val multiblockEnabled: Boolean,
     val fexBinaryPresent: Boolean,
     val fexBinaryExecutable: Boolean,
     val fexElfArch: String,
@@ -52,7 +54,7 @@ data class FexRuntimeState(
 
     fun statusLine(): String {
         val abi = if (isArm64Device) "ARM64:OK" else "ARM64:NO"
-        val cfg = if (fexConfigReady) "Cfg:OK(t$configuredThreads)" else "Cfg:Missing"
+        val cfg = if (fexConfigReady) "Cfg:t$configuredThreads" else "Cfg:Missing"
         val bin = when {
             !fexBinaryPresent -> "FEX-Bin:Missing"
             !fexBinaryExecutable -> "FEX-Bin:NoExec($fexElfArch)"
@@ -131,12 +133,14 @@ object FexRuntimeManager {
         return total
     }
 
-    private fun buildDefaultConfigJson(threads: Int): String {
-        val safeThreads = threads.coerceAtLeast(1)
+    private fun buildDefaultConfigJson(threads: Int, tsoEnabled: Boolean, multiblockEnabled: Boolean): String {
+        val safeThreads = threads.coerceIn(1, 16)
         return """{
   "arch": "arm64",
   "backend": "fex",
   "threads": $safeThreads,
+  "tso_enabled": $tsoEnabled,
+  "multiblock": $multiblockEnabled,
   "pkg_dir": "/sdcard/PGPS4/pkg",
   "games_dir": "/sdcard/PGPS4/games",
   "extracted_dir": "/sdcard/PGPS4/extracted",
@@ -152,9 +156,24 @@ object FexRuntimeManager {
         return try {
             val content = configFile.readText()
             val match = Regex("\"threads\"\\s*:\\s*(\\d+)").find(content)
-            match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: fallbackThreads
+            match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 16) ?: fallbackThreads
         } catch (_: Exception) {
             fallbackThreads
+        }
+    }
+
+    private fun readConfiguredBool(configFile: File, key: String, fallback: Boolean): Boolean {
+        if (!configFile.exists() || !configFile.isFile) return fallback
+        return try {
+            val content = configFile.readText()
+            val match = Regex("\"$key\"\\s*:\\s*(true|false)").find(content)
+            when (match?.groupValues?.getOrNull(1)) {
+                "true" -> true
+                "false" -> false
+                else -> fallback
+            }
+        } catch (_: Exception) {
+            fallback
         }
     }
 
@@ -194,13 +213,22 @@ object FexRuntimeManager {
     }
 
     fun writeSyncedConfig(pgps4Root: File): Int {
+        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+        updateConfigOptions(pgps4Root, cpuThreads, tsoEnabled = true, multiblockEnabled = true)
+        return cpuThreads
+    }
+
+    fun updateConfigOptions(
+        pgps4Root: File,
+        threads: Int,
+        tsoEnabled: Boolean,
+        multiblockEnabled: Boolean
+    ) {
         val fexRoot = File(pgps4Root, "runtime/fex")
         val configDir = File(fexRoot, "config")
         if (!configDir.exists()) configDir.mkdirs()
         val configFile = File(configDir, "fex_default.json")
-        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        configFile.writeText(buildDefaultConfigJson(cpuThreads))
-        return cpuThreads
+        configFile.writeText(buildDefaultConfigJson(threads, tsoEnabled, multiblockEnabled))
     }
 
     fun stageFexBinaryToInternal(pgps4Root: File, appFilesDir: File): Result<File> {
@@ -258,8 +286,10 @@ object FexRuntimeManager {
         state: FexRuntimeState,
         nativeInfo: String,
         jitCpuInfo: String,
+        guestVaInfo: String,
         vulkanInfo: String,
         vulkanPs4Compat: String,
+        vulkanSurfaceResult: String,
         selectedPkg: PkgInfo?,
         inspectedBin: Ps4BinaryInfo?,
         gamepadCount: Int
@@ -274,21 +304,23 @@ object FexRuntimeManager {
             "none"
         }
         val binSummary = if (inspectedBin != null) {
-            "${inspectedBin.name} (${inspectedBin.format}, ${inspectedBin.elfMachine}/${inspectedBin.elfType}, entry=${inspectedBin.entryPointHex}, mods=${inspectedBin.detectedModules.size})"
+            "${inspectedBin.name} (${inspectedBin.format}, ${inspectedBin.elfMachine}/${inspectedBin.elfType}, entry=${inspectedBin.entryPointHex}, segs=${inspectedBin.segments.size}, load=${inspectedBin.formattedLoadFootprint()}, mods=${inspectedBin.detectedModules.size})"
         } else {
             "none"
         }
         val block = buildString {
             appendLine("[$stamp] === PGPS4 DIAGNOSTIC SNAPSHOT ===")
-            appendLine("Status: ${state.statusLine()}")
+            appendLine("Status: ${state.statusLine()} | TSO=${state.tsoEnabled} Multiblock=${state.multiblockEnabled}")
             appendLine("Readiness: ${state.readinessDetail()}")
             appendLine("ELF/Interp: ${state.fexElfArch}/${state.fexElfClass} | ${state.fexInterpreterHint}")
             appendLine("SDCardExec: ${state.nativeExecCheck} | ${state.sdcardNoExecInfo}")
             appendLine("InternalExec: ${state.internalExecCheck} | ${state.internalNoExecInfo}")
             appendLine("System: $nativeInfo")
             appendLine("JIT/ISA: ${jitCpuInfo.replace("\n", " | ")}")
+            appendLine("GuestVA: ${guestVaInfo.replace("\n", " | ")}")
             appendLine("Vulkan: ${vulkanInfo.replace("\n", " | ")}")
             appendLine("PS4-VK: ${vulkanPs4Compat.replace("\n", " | ")}")
+            appendLine("VkSurface: $vulkanSurfaceResult")
             appendLine("Gamepads: $gamepadCount")
             appendLine("RootFS: entries=${state.rootfsEntryCount}, size=${state.formattedRootfsSize()}, subdirs=${state.rootfsSubdirsPresent.joinToString(",")}")
             appendLine("SelectedPKG: $pkgSummary")
@@ -318,15 +350,17 @@ object FexRuntimeManager {
         if (!logsDir.exists()) logsDir.mkdirs()
         if (!internalBinDir.exists()) internalBinDir.mkdirs()
 
-        val defaultThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val defaultThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
         val configFile = File(configDir, "fex_default.json")
         if (!configFile.exists() || configFile.length() == 0L) {
             try {
-                configFile.writeText(buildDefaultConfigJson(defaultThreads))
+                configFile.writeText(buildDefaultConfigJson(defaultThreads, tsoEnabled = true, multiblockEnabled = true))
             } catch (_: Exception) {
             }
         }
         val activeThreads = readConfiguredThreads(configFile, defaultThreads)
+        val tsoOn = readConfiguredBool(configFile, "tso_enabled", true)
+        val multiblockOn = readConfiguredBool(configFile, "multiblock", true)
         val configText = if (configFile.exists() && configFile.length() > 0L) {
             try {
                 configFile.readText().trim()
@@ -401,6 +435,8 @@ object FexRuntimeManager {
             fexConfigReady = configFile.exists() && configFile.length() > 0L,
             fexConfigContent = configText,
             configuredThreads = activeThreads,
+            tsoEnabled = tsoOn,
+            multiblockEnabled = multiblockOn,
             fexBinaryPresent = fexBinary.exists() && fexBinary.isFile && fexBinary.length() > 0L,
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
             fexElfArch = elfArch,
@@ -451,6 +487,9 @@ object FexRuntimeManager {
             return msg
         }
 
+        val threads = readConfiguredThreads(configFile, Runtime.getRuntime().availableProcessors().coerceIn(1, 16))
+        val tsoOn = readConfiguredBool(configFile, "tso_enabled", true)
+        val mbOn = readConfiguredBool(configFile, "multiblock", true)
         val execInfo = NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
         val cmd = buildList {
             add(fexBinary.absolutePath)
@@ -458,7 +497,7 @@ object FexRuntimeManager {
             if (extraArg != null) add(extraArg)
         }
         val libPath = "${rootfsDir.absolutePath}/lib:${rootfsDir.absolutePath}/lib64:${rootfsDir.absolutePath}/usr/lib"
-        val envMeta = "MODE=$modeTag ROOTFS=${rootfsDir.absolutePath} CFG=${configFile.absolutePath}"
+        val envMeta = "MODE=$modeTag T=$threads TSO=$tsoOn MB=$mbOn ROOTFS=${rootfsDir.absolutePath}"
 
         return try {
             val pb = ProcessBuilder(cmd)
@@ -467,6 +506,9 @@ object FexRuntimeManager {
             pb.environment()["FEX_APP_ROOTFS"] = rootfsDir.absolutePath
             pb.environment()["FEX_APP_CONFIG"] = configFile.absolutePath
             pb.environment()["FEX_LOG"] = stderrFile.absolutePath
+            pb.environment()["FEX_THREADS"] = threads.toString()
+            pb.environment()["FEX_TSOENABLED"] = if (tsoOn) "1" else "0"
+            pb.environment()["FEX_MULTIBLOCK"] = if (mbOn) "1" else "0"
             pb.environment()["LD_LIBRARY_PATH"] = libPath
 
             val process = pb.start()

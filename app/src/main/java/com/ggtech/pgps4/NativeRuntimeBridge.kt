@@ -1,5 +1,7 @@
 package com.ggtech.pgps4
 
+import android.view.Surface
+
 object NativeRuntimeBridge {
     private var loaded = false
 
@@ -27,6 +29,15 @@ object NativeRuntimeBridge {
             nativeInspectJitAndCpu()
         } catch (t: Throwable) {
             "JIT/CPU:Err(${t.javaClass.simpleName})"
+        }
+    }
+
+    fun testGuestAddressSpace(): String {
+        if (!loaded) return "GuestVA:NativeNotLoaded"
+        return try {
+            nativeTestGuestAddressSpace()
+        } catch (t: Throwable) {
+            "GuestVA:Err(${t.javaClass.simpleName})"
         }
     }
 
@@ -66,10 +77,21 @@ object NativeRuntimeBridge {
         }
     }
 
+    fun runVulkanSurfaceTest(surface: Surface): String {
+        if (!loaded) return "VkSurfaceTest:NativeNotLoaded"
+        return try {
+            nativeRunVulkanSurfaceTest(surface)
+        } catch (t: Throwable) {
+            "VkSurfaceTest:Err(${t.javaClass.simpleName})"
+        }
+    }
+
     private external fun nativeInspectSystem(): String
     private external fun nativeInspectJitAndCpu(): String
+    private external fun nativeTestGuestAddressSpace(): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String
     private external fun nativeInspectVulkanPs4Compat(): String
+    private external fun nativeRunVulkanSurfaceTest(surface: Surface): String
 }
