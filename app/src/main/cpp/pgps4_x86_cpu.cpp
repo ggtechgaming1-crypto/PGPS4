@@ -835,19 +835,52 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 break;
             }
             nextRip = retAddr;
-        } else if (op == 0xFE || op == 0xFF) { // INC/DEC/CALL/JMP/PUSH r/m
-            int sz = (op == 0xFE) ? 1 : opSize;
+        } else if (op == 0xFF) {
             uint8_t modrm = code[pos++];
-            uint64_t ea = 0; uint8_t subop = 0; bool isMem = false;
-            decodeModRm(modrm, ea, subop, isMem);
+            uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+            decodeModRm(modrm, ea, reg, isMem);
+            uint8_t sub = reg & 7;
             nextRip = rip + pos;
-            switch (subop & 7) {
-                case 0: { uint64_t v = readRm(isMem, ea, sz); uint64_t r = v + 1; writeRm(isMem, ea, sz, r); updateFlagsAdd(v, 1, r, sz); break; } // INC
-                case 1: { uint64_t v = readRm(isMem, ea, sz); uint64_t r = v - 1; writeRm(isMem, ea, sz, r); updateFlagsSub(v, 1, r, sz); break; } // DEC
-                case 2: { uint64_t t = readRm(isMem, ea, 8); push64(mod, nextRip); nextRip = t; break; } // CALL
-                case 4: { nextRip = readRm(isMem, ea, 8); break; } // JMP
-                case 6: { push64(mod, readRm(isMem, ea, 8)); break; } // PUSH r/m64
-                default: handled = false; break;
+            if (sub == 0 || sub == 1) {
+                int sz = (op & 1) ? opSize : 1;
+                uint64_t v = readRm(isMem, ea, sz);
+                uint64_t res = (sub == 0) ? (v + 1ULL) : (v - 1ULL);
+                writeRm(isMem, ea, sz, res);
+            } else if (sub == 2) {
+                uint64_t targetVa = readRm(isMem, ea, 8);
+                uint64_t rBase = reinterpret_cast<uint64_t>(mod.arenaBase);
+                uint64_t retVa = (nextRip >= rBase && nextRip < rBase + mod.arenaSize) ? (nextRip - rBase + mod.baseVaddr) : nextRip;
+                if (!push64(mod, retVa)) {
+                    handled = false;
+                } else if (targetVa < 0x1000ULL) {
+                    uint64_t dummy = 0;
+                    pop64(mod, dummy);
+                    regs[0] = 0;
+                } else if (targetVa >= mod.baseVaddr && targetVa < mod.baseVaddr + mod.arenaSize) {
+                    nextRip = rBase + (targetVa - mod.baseVaddr);
+                } else {
+                    nextRip = targetVa;
+                }
+            } else if (sub == 4) {
+                uint64_t targetVa = readRm(isMem, ea, 8);
+                uint64_t rBase = reinterpret_cast<uint64_t>(mod.arenaBase);
+                if (targetVa < 0x1000ULL) {
+                    uint64_t retVa = 0;
+                    if (pop64(mod, retVa) && retVa >= mod.baseVaddr && retVa < mod.baseVaddr + mod.arenaSize) {
+                        nextRip = rBase + (retVa - mod.baseVaddr);
+                    } else {
+                        handled = false;
+                    }
+                } else if (targetVa >= mod.baseVaddr && targetVa < mod.baseVaddr + mod.arenaSize) {
+                    nextRip = rBase + (targetVa - mod.baseVaddr);
+                } else {
+                    nextRip = targetVa;
+                }
+            } else if (sub == 6) {
+                uint64_t val = readRm(isMem, ea, has66 ? 2 : 8);
+                if (!push64(mod, val)) handled = false;
+            } else {
+                handled = false;
             }
         } else if (op == 0xC4 || op == 0xC5) {
             // AVX / VEX 2-byte (C5) & 3-byte (C4) decoder (AMD Jaguar / PS4)
