@@ -399,38 +399,70 @@ bool loadAndLinkGuestFself(
         }
     }
 
-    // 2. Read PT_SCE_DYNLIBDATA and PT_DYNAMIC with full multi-source fallback
+    // 2. Read PT_SCE_DYNLIBDATA and PT_DYNAMIC with validated non-zero tag fallback
     std::vector<uint8_t> dynlibData;
     if (dynlibPh != nullptr) {
-        readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynlibPh, dynlibData);
+        if (!readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynlibPh, dynlibData) && dynlibPh->filesz > 0) {
+            if (dynlibPh->offset > 0 && dynlibPh->offset < fileSize) {
+                size_t len = static_cast<size_t>(std::min<uint64_t>({dynlibPh->filesz, fileSize - dynlibPh->offset, 32ULL * 1024ULL * 1024ULL}));
+                dynlibData.resize(len);
+                std::fseek(fp, static_cast<long>(dynlibPh->offset), SEEK_SET);
+                size_t rd = std::fread(dynlibData.data(), 1, len, fp);
+                dynlibData.resize(rd);
+            }
+        }
     }
+
+    auto hasValidDynTags = [](const std::vector<uint8_t>& buf) -> bool {
+        if (buf.size() < 16) return false;
+        uint64_t firstTag = rd64(buf.data(), 0);
+        return firstTag != 0ULL;
+    };
 
     std::string dynSource = "None";
     std::vector<uint8_t> dynBytes;
     if (dynPh != nullptr) {
-        if (readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynPh, dynBytes)) {
+        std::vector<uint8_t> cand;
+        if (readPhdrBytes(fp, fileSize, isSelf, selfSegs, *dynPh, cand) && hasValidDynTags(cand)) {
+            dynBytes.swap(cand);
             dynSource = "SELF";
-        } else if (dynPh->vaddr >= baseVa && dynPh->filesz >= 16 && (dynPh->vaddr - baseVa) + dynPh->filesz <= span) {
+        }
+        if (dynBytes.empty() && dynPh->vaddr >= baseVa && dynPh->filesz >= 16 && (dynPh->vaddr - baseVa) + dynPh->filesz <= span) {
             size_t len = static_cast<size_t>(std::min<uint64_t>(dynPh->filesz, 131072ULL));
-            dynBytes.resize(len);
-            std::memcpy(dynBytes.data(), static_cast<uint8_t*>(arena) + (dynPh->vaddr - baseVa), len);
-            dynSource = "Arena";
-        } else if (!dynlibData.empty() && dynlibPh != nullptr && dynPh->offset >= dynlibPh->offset) {
+            cand.resize(len);
+            std::memcpy(cand.data(), static_cast<uint8_t*>(arena) + (dynPh->vaddr - baseVa), len);
+            if (hasValidDynTags(cand)) {
+                dynBytes.swap(cand);
+                dynSource = "Arena";
+            }
+        }
+        if (dynBytes.empty() && !dynlibData.empty() && dynlibPh != nullptr && dynPh->offset >= dynlibPh->offset) {
             uint64_t relOff = dynPh->offset - dynlibPh->offset;
             if (relOff + 16 <= dynlibData.size()) {
                 size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, dynlibData.size() - relOff, 131072ULL}));
-                dynBytes.assign(dynlibData.begin() + static_cast<ptrdiff_t>(relOff),
-                                dynlibData.begin() + static_cast<ptrdiff_t>(relOff + len));
-                dynSource = "DynlibData";
+                cand.assign(dynlibData.begin() + static_cast<ptrdiff_t>(relOff),
+                            dynlibData.begin() + static_cast<ptrdiff_t>(relOff + len));
+                if (hasValidDynTags(cand)) {
+                    dynBytes.swap(cand);
+                    dynSource = "DynlibData";
+                }
             }
-        } else if (dynPh->offset > 0 && dynPh->filesz >= 16 && (elfOff + dynPh->offset) < fileSize) {
-            uint64_t rawPos = elfOff + dynPh->offset;
-            size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, fileSize - rawPos, 131072ULL}));
-            dynBytes.resize(len);
-            std::fseek(fp, static_cast<long>(rawPos), SEEK_SET);
-            size_t rd = std::fread(dynBytes.data(), 1, len, fp);
-            dynBytes.resize(rd);
-            if (!dynBytes.empty()) dynSource = "RawFile";
+        }
+        if (dynBytes.empty() && dynPh->offset > 0 && dynPh->filesz >= 16) {
+            uint64_t rawCandidates[2] = { dynPh->offset, elfOff + dynPh->offset };
+            for (uint64_t rawPos : rawCandidates) {
+                if (rawPos >= fileSize) continue;
+                size_t len = static_cast<size_t>(std::min<uint64_t>({dynPh->filesz, fileSize - rawPos, 131072ULL}));
+                cand.resize(len);
+                std::fseek(fp, static_cast<long>(rawPos), SEEK_SET);
+                size_t rd = std::fread(cand.data(), 1, len, fp);
+                cand.resize(rd);
+                if (hasValidDynTags(cand)) {
+                    dynBytes.swap(cand);
+                    dynSource = "RawFile";
+                    break;
+                }
+            }
         }
     }
 
@@ -558,12 +590,13 @@ bool loadAndLinkGuestFself(
     std::snprintf(
         logBuf,
         sizeof(logBuf),
-        "[Linker] PT_LOAD:%u/%u (%.2fMB) | Dyn:%u(%s) | Rela:%u PLT:%u | HLE:%u known / %u stubs",
+        "[Linker] PT_LOAD:%u/%u (%.2fMB) | Dyn:%u(%s) Dynlib:%zuKB | Rela:%u PLT:%u | HLE:%u/%u",
         outMod.ptLoadMapped,
         outMod.ptLoadTotal,
         static_cast<double>(outMod.arenaSize) / (1024.0 * 1024.0),
         dynTagCount,
         dynSource.c_str(),
+        dynlibData.size() / 1024U,
         outMod.relaApplied,
         outMod.pltBound,
         outMod.hleKnownCount,
