@@ -104,6 +104,7 @@ std::string lookupKnownOrbisNid(const std::string& nid) {
         {"0Tf-81hF5A4", "sceNpCheckCallback"},
         // Libc / C++ runtime
         {"Q3VBxCXhUHs", "__cxa_atexit"},
+        {"tsvEmnenz48", "__cxa_atexit"},
         {"8zsu04XNsZ4", "malloc"},
         {"gQX+4GDQjpM", "malloc"},
         {"bzQExy189ZI", "_init_env"},

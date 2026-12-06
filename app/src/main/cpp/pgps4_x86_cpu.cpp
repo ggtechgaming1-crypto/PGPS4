@@ -946,6 +946,148 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                     if (std::isnan(a) || std::isnan(b)) rflags |= (0x1ULL | 0x4ULL | 0x40ULL);
                     else if (a == b) rflags |= 0x40ULL;
                     else if (a < b) rflags |= 0x1ULL;
+                } else if (vop == 0xFC || vop == 0xFD || vop == 0xFE || vop == 0xD4 ||
+                           vop == 0xF8 || vop == 0xF9 || vop == 0xFA || vop == 0xFB ||
+                           vop == 0xDB || vop == 0xDF || vop == 0xEB ||
+                           vop == 0x74 || vop == 0x75 || vop == 0x76 ||
+                           vop == 0x64 || vop == 0x65 || vop == 0x66) {
+                    // Packed Integer ALU / Compare: VPADD/VPSUB/VPAND/VPANDN/VPOR/VPCMPEQ/VPCMPGT
+                    uint8_t a[16]{}, b[16]{}, r[16]{};
+                    std::memcpy(a, xmm[src1], 16);
+                    if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                    if (vop == 0xDB) { for (int i = 0; i < 16; ++i) r[i] = a[i] & b[i]; }
+                    else if (vop == 0xDF) { for (int i = 0; i < 16; ++i) r[i] = (~a[i]) & b[i]; }
+                    else if (vop == 0xEB) { for (int i = 0; i < 16; ++i) r[i] = a[i] | b[i]; }
+                    else if (vop == 0xFC || vop == 0xF8 || vop == 0x74 || vop == 0x64) {
+                        for (int i = 0; i < 16; ++i) {
+                            if (vop == 0xFC) r[i] = static_cast<uint8_t>(a[i] + b[i]);
+                            else if (vop == 0xF8) r[i] = static_cast<uint8_t>(a[i] - b[i]);
+                            else if (vop == 0x74) r[i] = (a[i] == b[i]) ? 0xFF : 0x00;
+                            else r[i] = (static_cast<int8_t>(a[i]) > static_cast<int8_t>(b[i])) ? 0xFF : 0x00;
+                        }
+                    } else if (vop == 0xFD || vop == 0xF9 || vop == 0x75 || vop == 0x65) {
+                        for (int i = 0; i < 8; ++i) {
+                            uint16_t av, bv, rv;
+                            std::memcpy(&av, a + i * 2, 2); std::memcpy(&bv, b + i * 2, 2);
+                            if (vop == 0xFD) rv = static_cast<uint16_t>(av + bv);
+                            else if (vop == 0xF9) rv = static_cast<uint16_t>(av - bv);
+                            else if (vop == 0x75) rv = (av == bv) ? 0xFFFF : 0;
+                            else rv = (static_cast<int16_t>(av) > static_cast<int16_t>(bv)) ? 0xFFFF : 0;
+                            std::memcpy(r + i * 2, &rv, 2);
+                        }
+                    } else if (vop == 0xFE || vop == 0xFA || vop == 0x76 || vop == 0x66) {
+                        for (int i = 0; i < 4; ++i) {
+                            uint32_t av, bv, rv;
+                            std::memcpy(&av, a + i * 4, 4); std::memcpy(&bv, b + i * 4, 4);
+                            if (vop == 0xFE) rv = av + bv;
+                            else if (vop == 0xFA) rv = av - bv;
+                            else if (vop == 0x76) rv = (av == bv) ? 0xFFFFFFFFU : 0;
+                            else rv = (static_cast<int32_t>(av) > static_cast<int32_t>(bv)) ? 0xFFFFFFFFU : 0;
+                            std::memcpy(r + i * 4, &rv, 4);
+                        }
+                    } else { // VPADDQ (D4) / VPSUBQ (FB)
+                        for (int i = 0; i < 2; ++i) {
+                            uint64_t av, bv, rv;
+                            std::memcpy(&av, a + i * 8, 8); std::memcpy(&bv, b + i * 8, 8);
+                            rv = (vop == 0xD4) ? (av + bv) : (av - bv);
+                            std::memcpy(r + i * 8, &rv, 8);
+                        }
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0xD7) { // VPMOVMSKB r32, xmm
+                    uint8_t b[16]{};
+                    std::memcpy(b, xmm[ea & 15], 16);
+                    uint32_t mask = 0;
+                    for (int i = 0; i < 16; ++i) if (b[i] & 0x80U) mask |= (1U << i);
+                    writeReg(reg, 4, true, mask);
+                } else if (vop == 0x70) { // VPSHUFD (pp=1) / VPSHUFHW (pp=2) / VPSHUFLW (pp=3)
+                    uint8_t imm8 = code[pos++];
+                    nextRip = rip + pos;
+                    uint8_t b[16]{}, r[16]{};
+                    if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                    if (vexPp == 1) {
+                        for (int i = 0; i < 4; ++i) std::memcpy(r + i * 4, b + ((imm8 >> (i * 2)) & 3) * 4, 4);
+                    } else if (vexPp == 2) {
+                        std::memcpy(r, b, 8);
+                        for (int i = 0; i < 4; ++i) std::memcpy(r + 8 + i * 2, b + 8 + ((imm8 >> (i * 2)) & 3) * 2, 2);
+                    } else {
+                        std::memcpy(r + 8, b + 8, 8);
+                        for (int i = 0; i < 4; ++i) std::memcpy(r + i * 2, b + ((imm8 >> (i * 2)) & 3) * 2, 2);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0xC6) { // VSHUFPS / VSHUFPD
+                    uint8_t imm8 = code[pos++];
+                    nextRip = rip + pos;
+                    uint8_t a[16]{}, b[16]{}, r[16]{};
+                    std::memcpy(a, xmm[src1], 16);
+                    if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                    if (vexPp == 0) {
+                        std::memcpy(r + 0, a + ((imm8 >> 0) & 3) * 4, 4);
+                        std::memcpy(r + 4, a + ((imm8 >> 2) & 3) * 4, 4);
+                        std::memcpy(r + 8, b + ((imm8 >> 4) & 3) * 4, 4);
+                        std::memcpy(r + 12, b + ((imm8 >> 6) & 3) * 4, 4);
+                    } else {
+                        std::memcpy(r + 0, a + ((imm8 >> 0) & 1) * 8, 8);
+                        std::memcpy(r + 8, b + ((imm8 >> 1) & 1) * 8, 8);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x60 || vop == 0x61 || vop == 0x62 || vop == 0x6C ||
+                           vop == 0x68 || vop == 0x69 || vop == 0x6A || vop == 0x6D) {
+                    // VPUNPCKL/H BW/WD/DQ/QDQ
+                    uint8_t a[16]{}, b[16]{}, r[16]{};
+                    std::memcpy(a, xmm[src1], 16);
+                    if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                    bool hi = (vop == 0x68 || vop == 0x69 || vop == 0x6A || vop == 0x6D);
+                    int elem = (vop == 0x60 || vop == 0x68) ? 1 : (vop == 0x61 || vop == 0x69) ? 2 : (vop == 0x62 || vop == 0x6A) ? 4 : 8;
+                    int base = hi ? 8 : 0;
+                    int pairs = 8 / elem;
+                    for (int i = 0; i < pairs; ++i) {
+                        std::memcpy(r + i * 2 * elem, a + base + i * elem, elem);
+                        std::memcpy(r + (i * 2 + 1) * elem, b + base + i * elem, elem);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x71 || vop == 0x72 || vop == 0x73) {
+                    // Packed shifts by imm8: VPSRL/VPSRA/VPSLL W/D/Q & VPSRLDQ/VPSLLDQ
+                    uint8_t imm8 = code[pos++];
+                    nextRip = rip + pos;
+                    uint8_t sub = reg & 7;
+                    uint8_t b[16]{}, r[16]{};
+                    std::memcpy(b, xmm[ea & 15], 16);
+                    if (vop == 0x73 && (sub == 3 || sub == 7)) { // byte shift DQ
+                        int sh = (imm8 > 16) ? 16 : imm8;
+                        if (sub == 3) { if (sh < 16) std::memcpy(r, b + sh, 16 - sh); }
+                        else { if (sh < 16) std::memcpy(r + sh, b, 16 - sh); }
+                    } else if (vop == 0x71) { // 16-bit
+                        for (int i = 0; i < 8; ++i) {
+                            uint16_t v = 0, rv = 0; std::memcpy(&v, b + i * 2, 2);
+                            if (imm8 < 16) {
+                                if (sub == 2) rv = v >> imm8;
+                                else if (sub == 4) rv = static_cast<uint16_t>(static_cast<int16_t>(v) >> imm8);
+                                else if (sub == 6) rv = v << imm8;
+                            }
+                            std::memcpy(r + i * 2, &rv, 2);
+                        }
+                    } else if (vop == 0x72) { // 32-bit
+                        for (int i = 0; i < 4; ++i) {
+                            uint32_t v = 0, rv = 0; std::memcpy(&v, b + i * 4, 4);
+                            if (imm8 < 32) {
+                                if (sub == 2) rv = v >> imm8;
+                                else if (sub == 4) rv = static_cast<uint32_t>(static_cast<int32_t>(v) >> imm8);
+                                else if (sub == 6) rv = v << imm8;
+                            }
+                            std::memcpy(r + i * 4, &rv, 4);
+                        }
+                    } else { // 64-bit
+                        for (int i = 0; i < 2; ++i) {
+                            uint64_t v = 0, rv = 0; std::memcpy(&v, b + i * 8, 8);
+                            if (imm8 < 64) {
+                                if (sub == 2) rv = v >> imm8;
+                                else if (sub == 6) rv = v << imm8;
+                            }
+                            std::memcpy(r + i * 8, &rv, 8);
+                        }
+                    }
+                    std::memcpy(xmm[src1], r, 16);
                 } else {
                     handled = false;
                 }
