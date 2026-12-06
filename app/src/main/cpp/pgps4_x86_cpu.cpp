@@ -1360,6 +1360,54 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                     else std::memcpy(xmm[reg & 15], xmm[ea & 15], 16);
                 }
                 nextRip = rip + pos;
+            } else if (op2 == 0xB0 || op2 == 0xB1) { // CMPXCHG r/m, r
+                int sz = (op2 == 0xB0) ? 1 : opSize;
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t acc = readReg(0, sz, hasRex);
+                uint64_t dstVal = readRm(isMem, ea, sz);
+                updateFlagsSub(acc, dstVal, acc - dstVal, sz);
+                if (acc == dstVal) {
+                    writeRm(isMem, ea, sz, readReg(reg, sz, hasRex));
+                } else {
+                    writeReg(0, sz, hasRex, dstVal);
+                }
+                nextRip = rip + pos;
+            } else if (op2 == 0xC0 || op2 == 0xC1) { // XADD r/m, r
+                int sz = (op2 == 0xC0) ? 1 : opSize;
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t dstVal = readRm(isMem, ea, sz);
+                uint64_t srcVal = readReg(reg, sz, hasRex);
+                uint64_t sum = dstVal + srcVal;
+                updateFlagsAdd(dstVal, srcVal, sum, sz);
+                writeReg(reg, sz, hasRex, dstVal);
+                writeRm(isMem, ea, sz, sum);
+                nextRip = rip + pos;
+            } else if (op2 >= 0xC8 && op2 <= 0xCF) { // BSWAP r32/r64
+                uint8_t r = (op2 - 0xC8) | (rexB ? 8 : 0);
+                if (rexW) {
+                    regs[r] = __builtin_bswap64(regs[r]);
+                } else {
+                    regs[r] = static_cast<uint64_t>(__builtin_bswap32(static_cast<uint32_t>(regs[r])));
+                }
+                nextRip = rip + pos;
+            } else if (op2 == 0xBC || op2 == 0xBD) { // BSF / BSR
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint64_t v = readRm(isMem, ea, opSize);
+                if (v == 0) {
+                    rflags |= 0x40ULL; // ZF = 1
+                } else {
+                    rflags &= ~0x40ULL; // ZF = 0
+                    uint64_t idx = (op2 == 0xBC) ? static_cast<uint64_t>(__builtin_ctzll(v))
+                                                 : static_cast<uint64_t>(63 - __builtin_clzll(v));
+                    writeReg(reg, opSize, hasRex, idx);
+                }
+                nextRip = rip + pos;
             } else if (op2 == 0x57 || op2 == 0xEF) { // XORPS / PXOR
                 uint8_t modrm = code[pos++];
                 uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
