@@ -1091,6 +1091,153 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 } else {
                     handled = false;
                 }
+            } else if (vexMap == 2) {
+                // VEX Map 2 (0F 38): VPSHUFB, VPTEST, VPABS, VPMOVSX/ZX, VPMIN/MAX, VPMULLD
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint8_t dst = reg & 15;
+                uint8_t src1 = vexVvvv & 15;
+                nextRip = rip + pos;
+
+                uint8_t a[16]{}, b[16]{}, r[16]{};
+                std::memcpy(a, xmm[src1], 16);
+                if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+
+                if (vop == 0x00) { // VPSHUFB
+                    for (int i = 0; i < 16; ++i) r[i] = (b[i] & 0x80U) ? 0 : a[b[i] & 0x0FU];
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x17) { // VPTEST
+                    uint64_t d0 = xmm[dst][0], d1 = xmm[dst][1];
+                    uint64_t b0 = 0, b1 = 0;
+                    std::memcpy(&b0, b, 8); std::memcpy(&b1, b + 8, 8);
+                    rflags &= ~(0x1ULL | 0x40ULL | 0x80ULL | 0x800ULL);
+                    if (((d0 & b0) | (d1 & b1)) == 0) rflags |= 0x40ULL;
+                    if ((((~d0) & b0) | ((~d1) & b1)) == 0) rflags |= 0x1ULL;
+                } else if (vop == 0x1C || vop == 0x1D || vop == 0x1E) { // VPABSB/W/D
+                    if (vop == 0x1C) {
+                        for (int i = 0; i < 16; ++i) { int8_t v = static_cast<int8_t>(b[i]); r[i] = static_cast<uint8_t>(v < 0 ? -v : v); }
+                    } else if (vop == 0x1D) {
+                        for (int i = 0; i < 8; ++i) { int16_t v; std::memcpy(&v, b + i * 2, 2); uint16_t rv = static_cast<uint16_t>(v < 0 ? -v : v); std::memcpy(r + i * 2, &rv, 2); }
+                    } else {
+                        for (int i = 0; i < 4; ++i) { int32_t v; std::memcpy(&v, b + i * 4, 4); uint32_t rv = static_cast<uint32_t>(v < 0 ? -v : v); std::memcpy(r + i * 4, &rv, 4); }
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x40) { // VPMULLD
+                    for (int i = 0; i < 4; ++i) {
+                        int32_t av, bv; std::memcpy(&av, a + i * 4, 4); std::memcpy(&bv, b + i * 4, 4);
+                        uint32_t rv = static_cast<uint32_t>(av * bv);
+                        std::memcpy(r + i * 4, &rv, 4);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop >= 0x38 && vop <= 0x3F) { // VPMIN/VPMAX SB/SD/UW/UD
+                    if (vop == 0x38 || vop == 0x3C) {
+                        for (int i = 0; i < 16; ++i) { int8_t av = a[i], bv = b[i]; r[i] = static_cast<uint8_t>((vop == 0x38) ? (av < bv ? av : bv) : (av > bv ? av : bv)); }
+                    } else if (vop == 0x3A || vop == 0x3E) {
+                        for (int i = 0; i < 8; ++i) { uint16_t av, bv; std::memcpy(&av, a + i * 2, 2); std::memcpy(&bv, b + i * 2, 2); uint16_t rv = (vop == 0x3A) ? (av < bv ? av : bv) : (av > bv ? av : bv); std::memcpy(r + i * 2, &rv, 2); }
+                    } else if (vop == 0x39 || vop == 0x3D) {
+                        for (int i = 0; i < 4; ++i) { int32_t av, bv; std::memcpy(&av, a + i * 4, 4); std::memcpy(&bv, b + i * 4, 4); int32_t rv = (vop == 0x39) ? (av < bv ? av : bv) : (av > bv ? av : bv); std::memcpy(r + i * 4, &rv, 4); }
+                    } else {
+                        for (int i = 0; i < 4; ++i) { uint32_t av, bv; std::memcpy(&av, a + i * 4, 4); std::memcpy(&bv, b + i * 4, 4); uint32_t rv = (vop == 0x3B) ? (av < bv ? av : bv) : (av > bv ? av : bv); std::memcpy(r + i * 4, &rv, 4); }
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if ((vop >= 0x20 && vop <= 0x25) || (vop >= 0x30 && vop <= 0x35)) {
+                    // VPMOVSX* (20..25) / VPMOVZX* (30..35)
+                    bool sgn = (vop < 0x30);
+                    uint8_t kind = vop & 0x0FU;
+                    if (kind == 0) { for (int i = 0; i < 8; ++i) { int16_t rv = sgn ? static_cast<int8_t>(b[i]) : b[i]; std::memcpy(r + i * 2, &rv, 2); } }
+                    else if (kind == 1) { for (int i = 0; i < 4; ++i) { int32_t rv = sgn ? static_cast<int8_t>(b[i]) : b[i]; std::memcpy(r + i * 4, &rv, 4); } }
+                    else if (kind == 2) { for (int i = 0; i < 2; ++i) { int64_t rv = sgn ? static_cast<int8_t>(b[i]) : b[i]; std::memcpy(r + i * 8, &rv, 8); } }
+                    else if (kind == 3) { for (int i = 0; i < 4; ++i) { uint16_t v; std::memcpy(&v, b + i * 2, 2); int32_t rv = sgn ? static_cast<int16_t>(v) : v; std::memcpy(r + i * 4, &rv, 4); } }
+                    else if (kind == 4) { for (int i = 0; i < 2; ++i) { uint16_t v; std::memcpy(&v, b + i * 2, 2); int64_t rv = sgn ? static_cast<int16_t>(v) : v; std::memcpy(r + i * 8, &rv, 8); } }
+                    else { for (int i = 0; i < 2; ++i) { uint32_t v; std::memcpy(&v, b + i * 4, 4); int64_t rv = sgn ? static_cast<int32_t>(v) : v; std::memcpy(r + i * 8, &rv, 8); } }
+                    std::memcpy(xmm[dst], r, 16);
+                } else {
+                    handled = false;
+                }
+            } else if (vexMap == 3) {
+                // VEX Map 3 (0F 3A): VPBLENDVB, VBLENDVPS/PD, VBLENDPS/PD/W, VPALIGNR, VROUND, VPEXTR/VPINSR
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint8_t imm8 = code[pos++];
+                uint8_t dst = reg & 15;
+                uint8_t src1 = vexVvvv & 15;
+                nextRip = rip + pos;
+
+                uint8_t a[16]{}, b[16]{}, r[16]{};
+                std::memcpy(a, xmm[src1], 16);
+                if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+
+                if (vop == 0x4C) { // VPBLENDVB xmm, xmm, xmm/m128, xmm(imm8>>4)
+                    uint8_t m[16]{};
+                    std::memcpy(m, xmm[(imm8 >> 4) & 15], 16);
+                    for (int i = 0; i < 16; ++i) r[i] = (m[i] & 0x80U) ? b[i] : a[i];
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x4A || vop == 0x4B) { // VBLENDVPS / VBLENDVPD
+                    uint8_t m[16]{};
+                    std::memcpy(m, xmm[(imm8 >> 4) & 15], 16);
+                    if (vop == 0x4A) {
+                        for (int i = 0; i < 4; ++i) std::memcpy(r + i * 4, (m[i * 4 + 3] & 0x80U) ? (b + i * 4) : (a + i * 4), 4);
+                    } else {
+                        for (int i = 0; i < 2; ++i) std::memcpy(r + i * 8, (m[i * 8 + 7] & 0x80U) ? (b + i * 8) : (a + i * 8), 8);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x0C || vop == 0x0D || vop == 0x0E) { // VBLENDPS / VBLENDPD / VPBLENDW
+                    if (vop == 0x0C) {
+                        for (int i = 0; i < 4; ++i) std::memcpy(r + i * 4, ((imm8 >> i) & 1) ? (b + i * 4) : (a + i * 4), 4);
+                    } else if (vop == 0x0D) {
+                        for (int i = 0; i < 2; ++i) std::memcpy(r + i * 8, ((imm8 >> i) & 1) ? (b + i * 8) : (a + i * 8), 8);
+                    } else {
+                        for (int i = 0; i < 8; ++i) std::memcpy(r + i * 2, ((imm8 >> i) & 1) ? (b + i * 2) : (a + i * 2), 2);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x0F) { // VPALIGNR
+                    uint8_t cat[32]{};
+                    std::memcpy(cat, b, 16);
+                    std::memcpy(cat + 16, a, 16);
+                    if (imm8 < 32) {
+                        int n = std::min<int>(16, 32 - imm8);
+                        std::memcpy(r, cat + imm8, n);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x08 || vop == 0x09 || vop == 0x0A || vop == 0x0B) { // VROUNDPS/PD/SS/SD
+                    auto rnd = [&](double v) -> double {
+                        switch (imm8 & 3) {
+                            case 1: return std::floor(v);
+                            case 2: return std::ceil(v);
+                            case 3: return std::trunc(v);
+                            default: return std::nearbyint(v);
+                        }
+                    };
+                    if (vop == 0x08) {
+                        for (int i = 0; i < 4; ++i) { float fv; std::memcpy(&fv, b + i * 4, 4); fv = static_cast<float>(rnd(fv)); std::memcpy(r + i * 4, &fv, 4); }
+                    } else if (vop == 0x09) {
+                        for (int i = 0; i < 2; ++i) { double dv; std::memcpy(&dv, b + i * 8, 8); dv = rnd(dv); std::memcpy(r + i * 8, &dv, 8); }
+                    } else if (vop == 0x0A) {
+                        std::memcpy(r, a, 16);
+                        float fv; std::memcpy(&fv, b, 4); fv = static_cast<float>(rnd(fv)); std::memcpy(r, &fv, 4);
+                    } else {
+                        std::memcpy(r, a, 16);
+                        double dv; std::memcpy(&dv, b, 8); dv = rnd(dv); std::memcpy(r, &dv, 8);
+                    }
+                    std::memcpy(xmm[dst], r, 16);
+                } else if (vop == 0x14 || vop == 0x15 || vop == 0x16 || vop == 0x17) { // VPEXTRB/W/D/Q, VEXTRACTPS
+                    uint8_t s[16]{};
+                    std::memcpy(s, xmm[dst], 16);
+                    if (vop == 0x14) { uint8_t v = s[imm8 & 15]; writeRm(isMem, ea, isMem ? 1 : 4, v); }
+                    else if (vop == 0x15) { uint16_t v; std::memcpy(&v, s + (imm8 & 7) * 2, 2); writeRm(isMem, ea, isMem ? 2 : 4, v); }
+                    else if (vop == 0x16 && vexW) { uint64_t v; std::memcpy(&v, s + (imm8 & 1) * 8, 8); writeRm(isMem, ea, 8, v); }
+                    else { uint32_t v; std::memcpy(&v, s + (imm8 & 3) * 4, 4); writeRm(isMem, ea, 4, v); }
+                } else if (vop == 0x20 || vop == 0x22) { // VPINSRB / VPINSRD / VPINSRQ
+                    std::memcpy(r, a, 16);
+                    if (vop == 0x20) { r[imm8 & 15] = static_cast<uint8_t>(readRm(isMem, ea, 1)); }
+                    else if (vexW) { uint64_t v = readRm(isMem, ea, 8); std::memcpy(r + (imm8 & 1) * 8, &v, 8); }
+                    else { uint32_t v = static_cast<uint32_t>(readRm(isMem, ea, 4)); std::memcpy(r + (imm8 & 3) * 4, &v, 4); }
+                    std::memcpy(xmm[dst], r, 16);
+                } else {
+                    handled = false;
+                }
             } else {
                 handled = false;
             }
