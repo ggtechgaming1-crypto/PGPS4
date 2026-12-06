@@ -33,6 +33,7 @@ data class FexRuntimeState(
     val rootfsKeyPathsPresent: List<String>,
     val lastProbeSummary: String,
     val fullProbeLog: String,
+    val fexStderrLogText: String,
     val fexDirPath: String
 ) {
     fun formattedRootfsSize(): String {
@@ -197,8 +198,15 @@ object FexRuntimeManager {
     fun clearProbeLog(pgps4Root: File) {
         val logsDir = File(pgps4Root, "runtime/fex/logs")
         if (!logsDir.exists()) logsDir.mkdirs()
-        val probeLog = File(logsDir, "probe.log")
-        probeLog.writeText("")
+        File(logsDir, "probe.log").writeText("")
+        File(logsDir, "fex_stderr.log").writeText("")
+    }
+
+    fun deleteDefaultPkgFile(pgps4Root: File, fileName: String): Boolean {
+        val cleanName = fileName.removePrefix("[Folder] ")
+        val target = File(pgps4Root, "pkg/$cleanName")
+        if (!target.exists() || !target.isFile) return false
+        return target.delete()
     }
 
     fun appendDiagnosticSnapshot(pgps4Root: File, state: FexRuntimeState, nativeInfo: String, selectedPkg: PkgInfo?): String {
@@ -272,6 +280,12 @@ object FexRuntimeManager {
         } else {
             "Probe not run yet."
         }
+        val stderrLog = File(logsDir, "fex_stderr.log")
+        val stderrText = if (stderrLog.exists() && stderrLog.length() > 0L) {
+            stderrLog.readText().trim().takeLast(1400)
+        } else {
+            "fex_stderr.log empty."
+        }
         val probeSummary = if (probeLog.exists() && probeLog.length() > 0L) {
             probeLog.readLines().lastOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
         } else {
@@ -314,6 +328,7 @@ object FexRuntimeManager {
             rootfsKeyPathsPresent = matchedKeyPaths,
             lastProbeSummary = probeSummary,
             fullProbeLog = fullLogText,
+            fexStderrLogText = stderrText,
             fexDirPath = fexRoot.absolutePath
         )
     }

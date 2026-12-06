@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
                         pkgItems = pkgItemsState.value,
                         selectedPkg = selectedPkgState.value,
                         onSelectPkg = { pkg -> selectedPkgState.value = pkg },
+                        onDeleteSelectedPkg = { deleteSelectedPkgFile() },
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
@@ -176,6 +177,29 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun deleteSelectedPkgFile() {
+        val current = selectedPkgState.value ?: return
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+            val deleted = FexRuntimeManager.deleteDefaultPkgFile(rootDir, current.name)
+            runOnUiThread {
+                if (deleted) {
+                    if (selectedPkgState.value?.name == current.name) {
+                        selectedPkgState.value = null
+                    }
+                    scanAndRefreshPkgs()
+                    Toast.makeText(this, "Deleted: ${current.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Delete skipped (not in /sdcard/PGPS4/pkg)", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun writeDiagnosticSnapshot() {
@@ -220,7 +244,7 @@ class MainActivity : ComponentActivity() {
                 val updated = FexRuntimeManager.ensureAndInspect(rootDir)
                 runOnUiThread {
                     runtimeState.value = updated
-                    Toast.makeText(this, "Cleared probe.log", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Cleared probe.log & fex_stderr.log", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
@@ -455,6 +479,7 @@ private fun Pgps4HomeScreen(
     pkgItems: List<PkgInfo>,
     selectedPkg: PkgInfo?,
     onSelectPkg: (PkgInfo) -> Unit,
+    onDeleteSelectedPkg: () -> Unit,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
@@ -467,6 +492,7 @@ private fun Pgps4HomeScreen(
 ) {
     var activeSection by remember { mutableStateOf("games") }
     var showConfigJson by remember { mutableStateOf(false) }
+    var showStderrLog by remember { mutableStateOf(false) }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
@@ -583,15 +609,19 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onSnapshotClick) {
                             Text("Snapshot")
                         }
-                        Button(onClick = onRefreshPkgs) {
-                            Text("Reload")
+                        Button(onClick = { showStderrLog = !showStderrLog }) {
+                            Text(if (showStderrLog) "Probe Log" else "FEX_LOG")
                         }
                         Button(onClick = onClearLogsClick) {
                             Text("Clear Logs")
                         }
                     }
                     Text(
-                        text = runtimeState?.fullProbeLog ?: "No log available",
+                        text = if (showStderrLog) {
+                            runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
+                        } else {
+                            runtimeState?.fullProbeLog ?: "No log available"
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -619,6 +649,13 @@ private fun Pgps4HomeScreen(
                         }
                         Button(onClick = onRefreshPkgs) {
                             Text("Refresh")
+                        }
+                    }
+                    if (selectedPkg != null && !selectedPkg.name.startsWith("[Folder] ")) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onDeleteSelectedPkg) {
+                                Text("Delete Selected")
+                            }
                         }
                     }
 
