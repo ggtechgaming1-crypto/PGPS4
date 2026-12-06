@@ -26,10 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
@@ -40,8 +37,9 @@ class MainActivity : ComponentActivity() {
 
     private var hasPermissionState = mutableStateOf(false)
     private var autoRequestedOnce = false
-    private var pkgFilesState = mutableStateOf<List<String>>(emptyList())
+    private var pkgItemsState = mutableStateOf<List<PkgInfo>>(emptyList())
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
+    private var fexStatusState = mutableStateOf<FexStatus?>(null)
     private var selectedTreeUri: Uri? = null
 
     private val pkgPickerLauncher = registerForActivityResult(
@@ -92,7 +90,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     Pgps4HomeScreen(
                         folderLabel = selectedFolderLabelState.value,
-                        pkgFiles = pkgFilesState.value,
+                        fexStatus = fexStatusState.value,
+                        pkgItems = pkgItemsState.value,
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
@@ -138,47 +137,54 @@ class MainActivity : ComponentActivity() {
         val granted = hasStoragePermission()
         hasPermissionState.value = granted
         if (granted) {
-            val pkgDir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
+            val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+            val pkgDir = File(rootDir, "pkg")
             if (!pkgDir.exists()) pkgDir.mkdirs()
+            fexStatusState.value = FexRuntimeCheck.inspectEnvironment(rootDir)
             scanAndRefreshPkgs()
         } else {
-            pkgFilesState.value = emptyList()
+            pkgItemsState.value = emptyList()
+            fexStatusState.value = null
         }
     }
 
-    private fun listDefaultPkgFiles(): List<String> {
+    private fun inspectDefaultPkgFiles(): List<PkgInfo> {
         val dir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
         if (!dir.exists()) return emptyList()
         return dir.listFiles()
             ?.filter { it.isFile }
-            ?.map { it.name }
+            ?.map { PkgInspector.inspectFile(it) }
             ?: emptyList()
     }
 
-    private fun listSelectedTreePkgFiles(treeUri: Uri?): List<String> {
+    private fun inspectSelectedTreePkgFiles(treeUri: Uri?): List<PkgInfo> {
         if (treeUri == null) return emptyList()
-        val found = mutableListOf<String>()
+        val found = mutableListOf<PkgInfo>()
         try {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
             contentResolver.query(
                 childrenUri,
                 arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.MIME_TYPE_DIR
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
                 ),
                 null,
                 null,
                 null
             )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 while (cursor.moveToNext()) {
                     val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                    if (name != null && mime != DocumentsContract.Document.MIME_TYPE_DIR) {
+                    val docChildId = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    if (name != null && docChildId != null && mime != DocumentsContract.Document.MIME_TYPE_DIR) {
                         if (name.endsWith(".pkg", true)) {
-                            found.add("[Folder] $name")
+                            val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docChildId)
+                            found.add(PkgInspector.inspectUri(contentResolver, itemUri, "[Folder] $name"))
                         }
                     }
                 }
@@ -189,10 +195,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scanAndRefreshPkgs() {
-        val combined = (listDefaultPkgFiles() + listSelectedTreePkgFiles(selectedTreeUri))
-            .distinct()
-            .sortedBy { it.lowercase() }
-        pkgFilesState.value = combined
+        val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+        fexStatusState.value = FexRuntimeCheck.inspectEnvironment(rootDir)
+        val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
+            .distinctBy { it.name }
+            .sortedBy { it.name.lowercase() }
+        pkgItemsState.value = combined
     }
 
     private fun requestStoragePermission() {
@@ -284,13 +292,12 @@ private fun StoragePermissionGateScreen(
 @Composable
 private fun Pgps4HomeScreen(
     folderLabel: String,
-    pkgFiles: List<String>,
+    fexStatus: FexStatus?,
+    pkgItems: List<PkgInfo>,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
-    var statusMessage by remember { mutableStateOf("Runtime: ARM64 + FEX (Inbuilt Default)") }
-
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
@@ -299,8 +306,8 @@ private fun Pgps4HomeScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(text = "PGPS4", style = MaterialTheme.typography.headlineMedium)
-            Text(text = statusMessage)
+            Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
+            Text(text = fexStatus?.summaryText() ?: "Checking environment...")
             Text(text = "Source: $folderLabel")
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -310,22 +317,20 @@ private fun Pgps4HomeScreen(
                 Button(onClick = onSelectFolderClick) {
                     Text("Game Folder")
                 }
-                Button(onClick = {
-                    statusMessage = "Runtime: ARM64 + FEX Ready"
-                    onRefreshPkgs()
-                }) {
+                Button(onClick = onRefreshPkgs) {
                     Text("Refresh")
                 }
             }
 
-            Text(text = "PKG Files (${pkgFiles.size}):", style = MaterialTheme.typography.titleMedium)
+            Text(text = "PKG Files (${pkgItems.size}):", style = MaterialTheme.typography.titleMedium)
 
-            if (pkgFiles.isEmpty()) {
+            if (pkgItems.isEmpty()) {
                 Text(text = "Koi PKG file nahi mili.")
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(pkgFiles) { fileName ->
-                        Text(text = "• $fileName")
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(pkgItems) { pkg ->
+                        val headerLabel = if (pkg.isCntPkg) "Valid PKG" else "Non-CNT (${pkg.magicHex})"
+                        Text(text = "• ${pkg.name} — ${pkg.formattedSize()} [$headerLabel]")
                     }
                 }
             }
