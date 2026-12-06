@@ -102,10 +102,7 @@ class MainActivity : ComponentActivity() {
     ) { uri: Uri? ->
         if (uri != null) {
             try {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {
             }
             importPkgFile(uri)
@@ -123,12 +120,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     vfsState.value = updatedVfs
                     res.fold(
-                        onSuccess = { f ->
-                            Toast.makeText(this, "Imported SPRX: ${f.name}", Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(this, "SPRX import failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+                        onSuccess = { f -> Toast.makeText(this, "Imported SPRX: ${f.name}", Toast.LENGTH_SHORT).show() },
+                        onFailure = { err -> Toast.makeText(this, "SPRX import failed: ${err.message}", Toast.LENGTH_LONG).show() }
                     )
                 }
             }.start()
@@ -147,7 +140,7 @@ class MainActivity : ComponentActivity() {
                     elfLoaderResultState.value = "Inspect URI mode (copy to /sdcard/PGPS4/games for mmap + NID scan)"
                     Toast.makeText(
                         this,
-                        "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs, ${info.detectedModules.size} mods)",
+                        "${info.format}: ${info.elfMachine}/${info.elfType} (${info.segments.size} segs)",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -180,12 +173,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                     res.fold(
-                        onSuccess = {
-                            Toast.makeText(this, "Installed FEXLoader binary", Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(this, "FEXLoader failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+                        onSuccess = { Toast.makeText(this, "Installed FEXLoader binary", Toast.LENGTH_SHORT).show() },
+                        onFailure = { err -> Toast.makeText(this, "FEXLoader failed: ${err.message}", Toast.LENGTH_LONG).show() }
                     )
                 }
             }.start()
@@ -202,12 +191,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                     res.fold(
-                        onSuccess = { count ->
-                            Toast.makeText(this, "Copied $count RootFS files", Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(this, "RootFS copy failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+                        onSuccess = { count -> Toast.makeText(this, "Copied $count RootFS files", Toast.LENGTH_SHORT).show() },
+                        onFailure = { err -> Toast.makeText(this, "RootFS copy failed: ${err.message}", Toast.LENGTH_LONG).show() }
                     )
                 }
             }.start()
@@ -234,9 +219,7 @@ class MainActivity : ComponentActivity() {
                     Pgps4HomeScreen(
                         activeSection = activeTabState.value,
                         onChangeSection = { tab ->
-                            if (tab != "gpu" && vulkanLoopRunningState.value) {
-                                stopVulkanRenderLoop()
-                            }
+                            if (tab != "gpu" && vulkanLoopRunningState.value) stopVulkanRenderLoop()
                             activeTabState.value = tab
                         },
                         folderLabel = selectedFolderLabelState.value,
@@ -255,17 +238,11 @@ class MainActivity : ComponentActivity() {
                         audioInfo = audioInfoState.value,
                         preflightReportText = preflightReportTextState.value,
                         onSurfaceChanged = { surf ->
-                            if (surf == null && vulkanLoopRunningState.value) {
-                                stopVulkanRenderLoop()
-                            }
+                            if (surf == null && vulkanLoopRunningState.value) stopVulkanRenderLoop()
                             activeRenderSurface = surf
                         },
                         onToggleVulkanLoop = {
-                            if (vulkanLoopRunningState.value) {
-                                stopVulkanRenderLoop()
-                            } else {
-                                startVulkanRenderLoop()
-                            }
+                            if (vulkanLoopRunningState.value) stopVulkanRenderLoop() else startVulkanRenderLoop()
                         },
                         onRunSpirvCompute = { runSpirvComputePipelineTest() },
                         onRunFastmemTrap = { runFastmemTrapTest() },
@@ -274,12 +251,10 @@ class MainActivity : ComponentActivity() {
                         controllerState = controllerState.value,
                         nativePadPacket = nativePadPacketState.value,
                         onVirtualPadButton = { btn ->
-                            val updated = DualShockInputMapper.toggleVirtualButton(controllerState.value, btn)
-                            syncControllerToNative(updated)
+                            syncControllerToNative(DualShockInputMapper.toggleVirtualButton(controllerState.value, btn))
                         },
                         onClearPadButtons = {
-                            val updated = DualShockInputMapper.clearVirtualButtons(controllerState.value)
-                            syncControllerToNative(updated)
+                            syncControllerToNative(DualShockInputMapper.clearVirtualButtons(controllerState.value))
                         },
                         pkgItems = pkgItemsState.value,
                         selectedPkg = selectedPkgState.value,
@@ -339,9 +314,7 @@ class MainActivity : ComponentActivity() {
 
     private fun syncControllerToNative(state: DualShockState) {
         controllerState.value = state
-        val mask = state.pressedButtons.fold(0) { acc, b ->
-            acc or DualShockInputMapper.orbisMaskForButton(b)
-        }
+        val mask = state.pressedButtons.fold(0) { acc, b -> acc or DualShockInputMapper.orbisMaskForButton(b) }
         val lxB = ((state.lx * 127f) + 128f).toInt().coerceIn(0, 255)
         val lyB = ((state.ly * 127f) + 128f).toInt().coerceIn(0, 255)
         val rxB = ((state.rx * 127f) + 128f).toInt().coerceIn(0, 255)
@@ -356,9 +329,7 @@ class MainActivity : ComponentActivity() {
         val updated = DualShockInputMapper.applyKeyEvent(controllerState.value, event)
         if (updated != null) {
             syncControllerToNative(updated)
-            if (activeTabState.value == "pad" && event.keyCode != KeyEvent.KEYCODE_BACK) {
-                return true
-            }
+            if (activeTabState.value == "pad" && event.keyCode != KeyEvent.KEYCODE_BACK) return true
         }
         return super.dispatchKeyEvent(event)
     }
@@ -367,36 +338,25 @@ class MainActivity : ComponentActivity() {
         val updated = DualShockInputMapper.applyMotionEvent(controllerState.value, ev)
         if (updated != null) {
             syncControllerToNative(updated)
-            if (activeTabState.value == "pad") {
-                return true
-            }
+            if (activeTabState.value == "pad") return true
         }
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<String>,
-        grantResults: IntArray
-    ) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1001) {
-            refreshPermissionAndFiles()
-        }
+        if (requestCode == 1001) refreshPermissionAndFiles()
     }
 
     private fun scanSelectedBinaryNids(bin: Ps4BinaryInfo) {
-        val path = bin.filePath
-        if (path == null) {
+        val path = bin.filePath ?: run {
             matchedNidsState.value = emptyList()
             return
         }
         Thread {
             val matches = Ps4NidResolver.scanFileForKnownNids(File(path))
             runOnUiThread {
-                if (inspectedBinState.value?.filePath == path) {
-                    matchedNidsState.value = matches
-                }
+                if (inspectedBinState.value?.filePath == path) matchedNidsState.value = matches
             }
         }.start()
     }
@@ -450,22 +410,10 @@ class MainActivity : ComponentActivity() {
                     NativeRuntimeBridge.testFastmemTrap()
                 }
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
-
                 val report = Ps4LaunchPreflight.buildReport(
-                    runtimeState = stateNow,
-                    vfsState = vfsNow,
-                    nativeInfo = sysNow,
-                    jitCpuInfo = jitNow,
-                    guestVaInfo = vaNow,
-                    fastmemResult = trapNow,
-                    vulkanInfo = vkNow,
-                    vulkanPs4Compat = ps4VkNow,
-                    spirvComputeResult = spirvNow,
-                    vramBenchResult = vramBenchResultState.value,
-                    audioInfo = audioNow,
-                    gamepadCount = pads.size,
-                    selectedPkg = selectedPkgState.value,
-                    inspectedBin = inspectedBinState.value
+                    stateNow, vfsNow, sysNow, jitNow, vaNow, trapNow, vkNow, ps4VkNow,
+                    spirvNow, vramBenchResultState.value, audioNow, pads.size,
+                    selectedPkgState.value, inspectedBinState.value
                 )
                 val outFile = Ps4LaunchPreflight.writeReportFile(rootDir, report)
                 runOnUiThread {
@@ -480,24 +428,16 @@ class MainActivity : ComponentActivity() {
                     spirvComputeResultState.value = spirvNow
                     fastmemResultState.value = trapNow
                     preflightReportTextState.value = report.reportText
-                    Toast.makeText(
-                        this,
-                        "Preflight ${report.passedCount}/${report.totalCount} saved: ${outFile.name}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    Toast.makeText(this, "Preflight ${report.passedCount}/${report.totalCount} saved: ${outFile.name}", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Preflight failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Preflight failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
 
     private fun runGuestElfDryRun() {
-        val bin = inspectedBinState.value
-        val path = bin?.filePath
-        if (path == null) {
+        val path = inspectedBinState.value?.filePath ?: run {
             Toast.makeText(this, "Select an unpacked /sdcard/PGPS4/games/.../eboot.bin first", Toast.LENGTH_LONG).show()
             return
         }
@@ -569,20 +509,15 @@ class MainActivity : ComponentActivity() {
                 val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
                 FexRuntimeManager.updateConfigOptions(rootDir, threads, tsoEnabled, multiblockEnabled)
                 val updated = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
-                runOnUiThread {
-                    runtimeState.value = updated
-                }
+                runOnUiThread { runtimeState.value = updated }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Config update failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Config update failed: ${e.message}", Toast.LENGTH_SHORT).show() }
             }
         }.start()
     }
 
     private fun refreshGamepads() {
-        val pads = DualShockInputMapper.inspectConnectedGamepads()
-        controllerState.value = controllerState.value.copy(connectedGamepads = pads)
+        controllerState.value = controllerState.value.copy(connectedGamepads = DualShockInputMapper.inspectConnectedGamepads())
         nativePadPacketState.value = NativeRuntimeBridge.readPadState()
     }
 
@@ -597,9 +532,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun extractSelectedPkgMetadata() {
-        val current = selectedPkgState.value ?: return
-        val path = current.filePath
-        if (path == null) {
+        val path = selectedPkgState.value?.filePath ?: run {
             Toast.makeText(this, "Import PKG to /sdcard/PGPS4/pkg first to extract metadata", Toast.LENGTH_LONG).show()
             return
         }
@@ -616,9 +549,7 @@ class MainActivity : ComponentActivity() {
                         scanAndRefreshPkgs()
                         Toast.makeText(this, "Extracted $count meta files to ${outDir.name}", Toast.LENGTH_LONG).show()
                     },
-                    onFailure = { err ->
-                        Toast.makeText(this, "Extract failed: ${err.message}", Toast.LENGTH_LONG).show()
-                    }
+                    onFailure = { err -> Toast.makeText(this, "Extract failed: ${err.message}", Toast.LENGTH_LONG).show() }
                 )
             }
         }.start()
@@ -636,12 +567,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 runtimeState.value = updated
                 res.fold(
-                    onSuccess = { dst ->
-                        Toast.makeText(this, "Staged to internal: ${dst.name}", Toast.LENGTH_SHORT).show()
-                    },
-                    onFailure = { err ->
-                        Toast.makeText(this, "Stage failed: ${err.message}", Toast.LENGTH_LONG).show()
-                    }
+                    onSuccess = { dst -> Toast.makeText(this, "Staged to internal: ${dst.name}", Toast.LENGTH_SHORT).show() },
+                    onFailure = { err -> Toast.makeText(this, "Stage failed: ${err.message}", Toast.LENGTH_LONG).show() }
                 )
             }
         }.start()
@@ -662,9 +589,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Cleared $removed RootFS entries", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "RootFS clear failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "RootFS clear failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -680,9 +605,7 @@ class MainActivity : ComponentActivity() {
             val deleted = FexRuntimeManager.deleteDefaultPkgFile(rootDir, current.name)
             runOnUiThread {
                 if (deleted) {
-                    if (selectedPkgState.value?.name == current.name) {
-                        selectedPkgState.value = null
-                    }
+                    if (selectedPkgState.value?.name == current.name) selectedPkgState.value = null
                     scanAndRefreshPkgs()
                     Toast.makeText(this, "Deleted: ${current.name}", Toast.LENGTH_SHORT).show()
                 } else {
@@ -709,18 +632,12 @@ class MainActivity : ComponentActivity() {
                 val currentAudio = NativeRuntimeBridge.testAudioOut(playTone = false)
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val msg = FexRuntimeManager.appendDiagnosticSnapshot(
-                    rootDir,
-                    currentState,
-                    currentNative,
+                    rootDir, currentState, currentNative,
                     "$currentJitCpu | ${fastmemResultState.value}",
-                    currentGuestVa,
-                    currentVulkan,
+                    currentGuestVa, currentVulkan,
                     "$currentPs4Vk | ${spirvComputeResultState.value}",
                     "${vulkanLoopStatsState.value} | ${vramBenchResultState.value}",
-                    currentAudio,
-                    selectedPkgState.value,
-                    inspectedBinState.value,
-                    pads.size
+                    currentAudio, selectedPkgState.value, inspectedBinState.value, pads.size
                 )
                 val refreshed = FexRuntimeManager.ensureAndInspect(rootDir, filesDir)
                 runOnUiThread {
@@ -735,9 +652,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Snapshot failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Snapshot failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -757,9 +672,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Cleared probe.log & fex_stderr.log", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Clear failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Clear failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -779,9 +692,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, "Synced fex_default.json (threads=$threads)", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Config sync failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Config sync failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -807,14 +718,8 @@ class MainActivity : ComponentActivity() {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            val readOk = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-            val writeOk = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
+            val readOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            val writeOk = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
             readOk && writeOk
         }
     }
@@ -839,10 +744,7 @@ class MainActivity : ComponentActivity() {
     private fun inspectDefaultPkgFiles(): List<PkgInfo> {
         val dir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
         if (!dir.exists()) return emptyList()
-        return dir.listFiles()
-            ?.filter { it.isFile }
-            ?.map { PkgInspector.inspectFile(it) }
-            ?: emptyList()
+        return dir.listFiles()?.filter { it.isFile }?.map { PkgInspector.inspectFile(it) } ?: emptyList()
     }
 
     private fun inspectSelectedTreePkgFiles(treeUri: Uri?): List<PkgInfo> {
@@ -853,14 +755,8 @@ class MainActivity : ComponentActivity() {
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
             contentResolver.query(
                 childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE
-                ),
-                null,
-                null,
-                null
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+                null, null, null
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
@@ -869,11 +765,9 @@ class MainActivity : ComponentActivity() {
                     val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
                     val docChildId = if (idIdx >= 0) cursor.getString(idIdx) else null
-                    if (name != null && docChildId != null && mime != DocumentsContract.Document.MIME_TYPE_DIR) {
-                        if (name.endsWith(".pkg", true)) {
-                            val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docChildId)
-                            found.add(PkgInspector.inspectUri(contentResolver, itemUri, "[Folder] $name"))
-                        }
+                    if (name != null && docChildId != null && mime != DocumentsContract.Document.MIME_TYPE_DIR && name.endsWith(".pkg", true)) {
+                        val itemUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docChildId)
+                        found.add(PkgInspector.inspectUri(contentResolver, itemUri, "[Folder] $name"))
                     }
                 }
             }
@@ -903,20 +797,13 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
                 try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(intent)
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
                 } catch (_: Exception) {
                     startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
             }
         } else {
-            val needed = arrayOf(
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            )
+            val needed = arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
             if (needed.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
                 ActivityCompat.requestPermissions(this, needed, 1001)
             }
@@ -932,27 +819,21 @@ class MainActivity : ComponentActivity() {
             try {
                 val destDir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
                 if (!destDir.exists()) destDir.mkdirs()
-
                 val displayName = contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                     val nameCol = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (nameCol >= 0 && cursor.moveToFirst()) cursor.getString(nameCol) else null
                 } ?: "game_${System.currentTimeMillis()}.pkg"
-
                 val cleanName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 val target = File(destDir, if (cleanName.endsWith(".pkg", true)) cleanName else "$cleanName.pkg")
-
                 contentResolver.openInputStream(uri)?.use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }
                 }
-
                 runOnUiThread {
                     scanAndRefreshPkgs()
                     Toast.makeText(this, "Imported: ${target.name}", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
-                runOnUiThread {
-                    Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }.start()
     }
@@ -965,21 +846,14 @@ private fun GameIconThumb(iconPath: String?) {
         try {
             val f = File(iconPath)
             if (f.exists() && f.isFile) {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeFile(iconPath, opts)?.asImageBitmap()
-            } else {
-                null
-            }
+                BitmapFactory.decodeFile(iconPath, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
+            } else null
         } catch (_: Throwable) {
             null
         }
     }
     if (bmp != null) {
-        Image(
-            bitmap = bmp,
-            contentDescription = "Game Icon",
-            modifier = Modifier.size(56.dp)
-        )
+        Image(bitmap = bmp, contentDescription = "Game Icon", modifier = Modifier.size(56.dp))
     }
 }
 
@@ -992,16 +866,10 @@ private fun findExtractedIconPath(pkg: PkgInfo?): String? {
 }
 
 @Composable
-private fun StoragePermissionGateScreen(
-    onGrantClick: () -> Unit,
-    onRecheckClick: () -> Unit
-) {
+private fun StoragePermissionGateScreen(onGrantClick: () -> Unit, onRecheckClick: () -> Unit) {
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(text = "PGPS4 — Storage Permission Required", style = MaterialTheme.typography.headlineSmall)
@@ -1077,10 +945,7 @@ private fun Pgps4HomeScreen(
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineSmall)
@@ -1091,14 +956,10 @@ private fun Pgps4HomeScreen(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(onClick = { onChangeSection("games") }) {
-                    Text("Games (${pkgItems.size + unpackedGames.size})")
-                }
+                Button(onClick = { onChangeSection("games") }) { Text("Games (${pkgItems.size + unpackedGames.size})") }
                 Button(onClick = { onChangeSection("fex") }) { Text("FEX/VFS") }
                 Button(onClick = { onChangeSection("gpu") }) { Text("GPU/Audio") }
-                Button(onClick = { onChangeSection("pad") }) {
-                    Text("Pad (${controllerState.connectedGamepads.size})")
-                }
+                Button(onClick = { onChangeSection("pad") }) { Text("Pad (${controllerState.connectedGamepads.size})") }
                 Button(onClick = { onChangeSection("logs") }) { Text("Logs") }
             }
 
@@ -1109,9 +970,7 @@ private fun Pgps4HomeScreen(
                     val curMb = runtimeState?.multiblockEnabled ?: true
 
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(text = "FEX Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}", style = MaterialTheme.typography.bodySmall)
@@ -1128,34 +987,18 @@ private fun Pgps4HomeScreen(
                         )
                         Button(onClick = onImportSprxClick) { Text("Import PS4 .SPRX") }
 
-                        Text(
-                            text = "Config: Threads=$curThreads | TSO=${if (curTso) "ON" else "OFF"} | Multiblock=${if (curMb) "ON" else "OFF"}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Text(text = "Config: Threads=$curThreads | TSO=${if (curTso) "ON" else "OFF"} | Multiblock=${if (curMb) "ON" else "OFF"}", style = MaterialTheme.typography.bodySmall)
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(onClick = { onUpdateFexConfig((curThreads - 1).coerceAtLeast(1), curTso, curMb) }) { Text("T-") }
                             Button(onClick = { onUpdateFexConfig((curThreads + 1).coerceAtMost(16), curTso, curMb) }) { Text("T+") }
-                            Button(onClick = { onUpdateFexConfig(curThreads, !curTso, curMb) }) {
-                                Text("TSO:${if (curTso) "ON" else "OFF"}")
-                            }
-                            Button(onClick = { onUpdateFexConfig(curThreads, curTso, !curMb) }) {
-                                Text("MB:${if (curMb) "ON" else "OFF"}")
-                            }
+                            Button(onClick = { onUpdateFexConfig(curThreads, !curTso, curMb) }) { Text("TSO:${if (curTso) "ON" else "OFF"}") }
+                            Button(onClick = { onUpdateFexConfig(curThreads, curTso, !curMb) }) { Text("MB:${if (curMb) "ON" else "OFF"}") }
                         }
 
                         val subdirs = runtimeState?.rootfsSubdirsPresent ?: emptyList()
-                        Text(
-                            text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None" else subdirs.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Text(text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None" else subdirs.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
                         val keyPaths = runtimeState?.rootfsKeyPathsPresent ?: emptyList()
-                        Text(
-                            text = "RootFS Key Paths: ${if (keyPaths.isEmpty()) "None" else keyPaths.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Text(text = "RootFS Key Paths: ${if (keyPaths.isEmpty()) "None" else keyPaths.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onPickFexBinClick) { Text("Load FEX") }
@@ -1167,9 +1010,7 @@ private fun Pgps4HomeScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onSyncConfigClick) { Text("Reset Cfg") }
-                            Button(onClick = { showConfigJson = !showConfigJson }) {
-                                Text(if (showConfigJson) "Hide Cfg" else "View Cfg")
-                            }
+                            Button(onClick = { showConfigJson = !showConfigJson }) { Text(if (showConfigJson) "Hide Cfg" else "View Cfg") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onProbeFexClick("--version", null, false) }) { Text("SD --ver") }
@@ -1178,61 +1019,38 @@ private fun Pgps4HomeScreen(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = { onProbeFexClick(null, null, true) }) { Text("Int Bare") }
-                            Button(onClick = { onProbeFexClick("--rootfs", "/sdcard/PGPS4/runtime/fex/rootfs", true) }) {
-                                Text("Int RootFS")
-                            }
+                            Button(onClick = { onProbeFexClick("--rootfs", "/sdcard/PGPS4/runtime/fex/rootfs", true) }) { Text("Int RootFS") }
                         }
                         if (showConfigJson) {
-                            Text(
-                                text = runtimeState?.fexConfigContent ?: "Config unavailable",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Text(text = runtimeState?.fexConfigContent ?: "Config unavailable", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
 
                 "gpu" -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(text = "Live 60fps Vulkan RenderPass", style = MaterialTheme.typography.titleMedium)
                         AndroidView(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(110.dp),
+                            modifier = Modifier.fillMaxWidth().height(110.dp),
                             factory = { ctx ->
                                 SurfaceView(ctx).apply {
                                     holder.addCallback(object : SurfaceHolder.Callback {
-                                        override fun surfaceCreated(holder: SurfaceHolder) {
-                                            onSurfaceChanged(holder.surface)
-                                        }
-                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                            onSurfaceChanged(holder.surface)
-                                        }
-                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                            onSurfaceChanged(null)
-                                        }
+                                        override fun surfaceCreated(holder: SurfaceHolder) { onSurfaceChanged(holder.surface) }
+                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { onSurfaceChanged(holder.surface) }
+                                        override fun surfaceDestroyed(holder: SurfaceHolder) { onSurfaceChanged(null) }
                                     })
                                 }
                             }
                         )
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(onClick = onToggleVulkanLoop) {
-                                Text(if (vulkanLoopRunning) "Stop RenderPass" else "Start 60fps Loop")
-                            }
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onToggleVulkanLoop) { Text(if (vulkanLoopRunning) "Stop RenderPass" else "Start 60fps Loop") }
                             Button(onClick = onRunSpirvCompute) { Text("SPIR-V Compute") }
                             Button(onClick = onRunVramBench) { Text("64MB VRAM") }
                         }
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onRunFastmemTrap) { Text("Fastmem Trap") }
                             Button(onClick = onPlayAudioTone) { Text("48kHz Audio") }
                             Button(onClick = onRefreshAll) { Text("Re-Probe") }
@@ -1252,18 +1070,13 @@ private fun Pgps4HomeScreen(
                         Text(text = jitCpuInfo, style = MaterialTheme.typography.bodySmall)
                         Text(text = "Native OS & Memory", style = MaterialTheme.typography.titleMedium)
                         Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            text = "ABIs: ${runtimeState?.supportedAbis?.joinToString(", ") ?: "N/A"}",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Text(text = "ABIs: ${runtimeState?.supportedAbis?.joinToString(", ") ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
 
                 "pad" -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(text = "DualShock 4 (Native OrbisPad Bridge)", style = MaterialTheme.typography.titleMedium)
@@ -1274,14 +1087,9 @@ private fun Pgps4HomeScreen(
                         if (controllerState.connectedGamepads.isEmpty()) {
                             Text(text = "Koi physical gamepad connected nahi mila.", style = MaterialTheme.typography.bodySmall)
                         } else {
-                            controllerState.connectedGamepads.forEach { pad ->
-                                Text(text = "• $pad", style = MaterialTheme.typography.bodySmall)
-                            }
+                            controllerState.connectedGamepads.forEach { pad -> Text(text = "• $pad", style = MaterialTheme.typography.bodySmall) }
                         }
-                        Text(
-                            text = "OrbisPad Mask: ${controllerState.orbisPadBitmaskHex()}",
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                        Text(text = "OrbisPad Mask: ${controllerState.orbisPadBitmaskHex()}", style = MaterialTheme.typography.titleSmall)
                         Text(text = nativePadPacket, style = MaterialTheme.typography.bodySmall)
                         Text(
                             text = "Pressed: ${if (controllerState.pressedButtons.isEmpty()) "None" else controllerState.pressedButtons.joinToString(", ")}",
@@ -1314,17 +1122,12 @@ private fun Pgps4HomeScreen(
 
                 "logs" -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
                         Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(onClick = {
                                 logMode = "preflight"
                                 onExportPreflightClick()
@@ -1333,9 +1136,7 @@ private fun Pgps4HomeScreen(
                                 logMode = "probe"
                                 onSnapshotClick()
                             }) { Text("Snapshot") }
-                            Button(onClick = {
-                                logMode = if (logMode == "stderr") "probe" else "stderr"
-                            }) {
+                            Button(onClick = { logMode = if (logMode == "stderr") "probe" else "stderr" }) {
                                 Text(if (logMode == "stderr") "Probe Log" else "FEX_LOG")
                             }
                             Button(onClick = onClearLogsClick) { Text("Clear") }
@@ -1369,85 +1170,50 @@ private fun Pgps4HomeScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             GameIconThumb(iconPath)
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "PKG [$stateTag]: $titleLine (${selectedPkg.formattedSize()})",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                                Text(text = "PKG [$stateTag]: $titleLine (${selectedPkg.formattedSize()})", style = MaterialTheme.typography.bodySmall)
                                 if (selectedPkg.contentId != null || verPart.isNotEmpty()) {
-                                    Text(
-                                        text = listOfNotNull(selectedPkg.contentId, verPart.ifEmpty { null }).joinToString(" • "),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Text(text = listOfNotNull(selectedPkg.contentId, verPart.ifEmpty { null }).joinToString(" • "), style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
                     }
 
                     if (inspectedBin != null) {
-                        val hleReport = remember(inspectedBin.detectedModules) {
-                            Ps4HleRegistry.analyzeModules(inspectedBin.detectedModules)
-                        }
+                        val hleReport = remember(inspectedBin.detectedModules) { Ps4HleRegistry.analyzeModules(inspectedBin.detectedModules) }
                         val vfsMatch = remember(inspectedBin.detectedModules, vfsState?.installedModules) {
-                            Ps4VfsManager.matchBinaryImports(
-                                inspectedBin.detectedModules,
-                                vfsState?.installedModules ?: emptyList()
-                            )
+                            Ps4VfsManager.matchBinaryImports(inspectedBin.detectedModules, vfsState?.installedModules ?: emptyList())
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             GameIconThumb(inspectedBin.iconPath)
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 val binLabel = inspectedBin.sfoTitle ?: inspectedBin.name
-                                Text(
-                                    text = "ELF/SELF: $binLabel | ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType} | CRC:${inspectedBin.headerCrc32Hex}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount} | NIDs:${matchedNids.size}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "Load:${inspectedBin.formattedLoadFootprint()} | $vfsMatch",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "Loader: $elfLoaderResult",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                                Text(text = "ELF/SELF: $binLabel | ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType} | CRC:${inspectedBin.headerCrc32Hex}", style = MaterialTheme.typography.bodySmall)
+                                Text(text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount} | NIDs:${matchedNids.size}", style = MaterialTheme.typography.bodySmall)
+                                Text(text = "Load:${inspectedBin.formattedLoadFootprint()} | $vfsMatch", style = MaterialTheme.typography.bodySmall)
+                                Text(text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}", style = MaterialTheme.typography.bodySmall)
+                                Text(text = "Loader: $elfLoaderResult", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = onImportPkgClick) { Text("Import PKG") }
                         Button(onClick = onPickElfClick) { Text("Inspect ELF/SELF") }
                         Button(onClick = onSelectFolderClick) { Text("Folder") }
-                        Button(onClick = {
-                            gamesSubView = if (gamesSubView == "nids") "list" else "nids"
-                        }) {
+                        Button(onClick = { gamesSubView = if (gamesSubView == "nids") "list" else "nids" }) {
                             Text(if (gamesSubView == "nids") "Hide NIDs" else "Orbis NIDs")
                         }
                         if (inspectedBin != null && inspectedBin.filePath != null) {
                             Button(onClick = onRunGuestLoaderDryRun) { Text("Map ELF Dry-Run") }
                         }
                         if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
-                            Button(onClick = {
-                                gamesSubView = if (gamesSubView == "segs") "list" else "segs"
-                            }) {
+                            Button(onClick = { gamesSubView = if (gamesSubView == "segs") "list" else "segs" }) {
                                 Text(if (gamesSubView == "segs") "Hide Segs" else "ELF Segs")
                             }
                         }
                         if (selectedPkg != null && selectedPkg.filePath != null) {
                             Button(onClick = onExtractPkgMeta) { Text("Extract Meta") }
-                            Button(onClick = {
-                                gamesSubView = if (gamesSubView == "entries") "list" else "entries"
-                            }) {
+                            Button(onClick = { gamesSubView = if (gamesSubView == "entries") "list" else "entries" }) {
                                 Text(if (gamesSubView == "entries") "Hide Table" else "Entries")
                             }
                             Button(onClick = onDeleteSelectedPkg) { Text("Delete") }
@@ -1466,18 +1232,14 @@ private fun Pgps4HomeScreen(
                             Text(text = headerMsg, style = MaterialTheme.typography.bodySmall)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 items(listToShow) { nid ->
-                                    Text(
-                                        text = "${nid.nid} -> ${nid.symbol} [${nid.subsystem}]",
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                    Text(text = "${nid.nid} -> ${nid.symbol} [${nid.subsystem}]", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
 
                         "segs" -> {
-                            val segs = inspectedBin?.segments ?: emptyList()
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(segs) { seg ->
+                                items(inspectedBin?.segments ?: emptyList()) { seg ->
                                     Text(text = "• ${seg.summary()}", style = MaterialTheme.typography.bodySmall)
                                 }
                             }

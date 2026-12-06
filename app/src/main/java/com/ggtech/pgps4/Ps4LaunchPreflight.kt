@@ -55,7 +55,7 @@ object Ps4LaunchPreflight {
             PreflightCheckItem(
                 "JIT W^X / Fastmem",
                 jitCpuInfo.contains("W^X(mprotect):OK") && fastmemResult.startsWith("FastmemTrap:OK"),
-                "$fastmemResult"
+                fastmemResult
             ),
             PreflightCheckItem(
                 "Guest VA Reserve",

@@ -12,7 +12,6 @@ data class OrbisNidEntry(
 
 object Ps4NidResolver {
 
-    // Standard PS4 Orbis NID SHA-1 suffix
     private val ORBIS_NID_SUFFIX = byteArrayOf(
         0x51, 0x8D.toByte(), 0x64, 0xA6.toByte(),
         0x35, 0xDE.toByte(), 0xD8.toByte(), 0xC1.toByte(),
@@ -20,7 +19,6 @@ object Ps4NidResolver {
         0xC3.toByte(), 0xE5.toByte(), 0x52, 0x30
     )
 
-    // Orbis Base64 alphabet uses '+' and '-' instead of '+' and '/'
     private const val ORBIS_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
 
     private val CORE_PS4_APIS: List<Pair<String, String>> = listOf(
@@ -69,17 +67,13 @@ object Ps4NidResolver {
         md.update(symbolName.toByteArray(StandardCharsets.US_ASCII))
         md.update(ORBIS_NID_SUFFIX)
         val digest = md.digest()
-        // Reverse first 8 bytes (little-endian uint64 to big-endian byte stream for 6-bit Base64)
         val b = ByteArray(8)
         for (i in 0 until 8) {
             b[i] = digest[7 - i]
         }
         val sb = StringBuilder(11)
-        // Group 0: b[0], b[1], b[2] -> 4 chars
         appendB64Triple(sb, b[0].toInt() and 0xFF, b[1].toInt() and 0xFF, b[2].toInt() and 0xFF)
-        // Group 1: b[3], b[4], b[5] -> 4 chars
         appendB64Triple(sb, b[3].toInt() and 0xFF, b[4].toInt() and 0xFF, b[5].toInt() and 0xFF)
-        // Tail: b[6], b[7] -> 3 chars
         val x6 = b[6].toInt() and 0xFF
         val x7 = b[7].toInt() and 0xFF
         sb.append(ORBIS_B64[(x6 ushr 2) and 0x3F])

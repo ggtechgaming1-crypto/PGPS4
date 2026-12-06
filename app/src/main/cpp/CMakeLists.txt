@@ -5,6 +5,7 @@ add_library(
     pgps4_native
     SHARED
     pgps4_native.cpp
+    pgps4_advanced.cpp
 )
 
 find_library(
