@@ -476,6 +476,11 @@ private fun Pgps4HomeScreen(
                         text = "RootFS Subdirs: ${if (subdirs.isEmpty()) "None detected" else subdirs.joinToString(", ")}",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    val keyPaths = runtimeState?.rootfsKeyPathsPresent ?: emptyList()
+                    Text(
+                        text = "RootFS Key Paths: ${if (keyPaths.isEmpty()) "None detected" else keyPaths.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     if (selectedPkg != null) {
                         Text(
                             text = "Target PKG: ${selectedPkg.name}",

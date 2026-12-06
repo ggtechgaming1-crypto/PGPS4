@@ -37,6 +37,18 @@ static long readMemInfoKb(const char* key) {
     return valKb;
 }
 
+static int countProcSelfMaps() {
+    FILE* fp = std::fopen("/proc/self/maps", "r");
+    if (!fp) return -1;
+    char buf[512];
+    int lines = 0;
+    while (std::fgets(buf, sizeof(buf), fp) != nullptr) {
+        ++lines;
+    }
+    std::fclose(fp);
+    return lines;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectSystem(JNIEnv* env, jobject /* thiz */) {
     struct utsname uts{};
@@ -50,19 +62,24 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeInspectSystem(JNIEnv* env, jobje
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
     if (cores < 0) cores = 0;
 
+    long pageSize = sysconf(_SC_PAGESIZE);
+    int mapsCount = countProcSelfMaps();
+
     long memTotalMb = readMemInfoKb("MemTotal") / 1024L;
     long memAvailMb = readMemInfoKb("MemAvailable") / 1024L;
 
     const char* ashmem = checkDevNode("/dev/ashmem");
     const char* shm = checkDevNode("/dev/shm");
 
-    char buf[640];
+    char buf[768];
     std::snprintf(
         buf,
         sizeof(buf),
-        "Native:OK | %s (%ld cores) | RAM:%ld/%ldMB | ashmem:%s | shm:%s | k:%s",
+        "Native:OK | %s (%ldc, pg:%ldB, maps:%d) | RAM:%ld/%ldMB | ashmem:%s | shm:%s | k:%s",
         machine,
         cores,
+        pageSize,
+        mapsCount,
         memAvailMb,
         memTotalMb,
         ashmem,

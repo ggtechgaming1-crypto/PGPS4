@@ -28,6 +28,7 @@ data class FexRuntimeState(
     val rootfsEntryCount: Int,
     val rootfsSizeBytes: Long,
     val rootfsSubdirsPresent: List<String>,
+    val rootfsKeyPathsPresent: List<String>,
     val lastProbeSummary: String,
     val fullProbeLog: String,
     val fexDirPath: String
@@ -69,6 +70,13 @@ data class FexRuntimeState(
 object FexRuntimeManager {
 
     private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "lib64", "bin", "etc", "var", "tmp", "dev", "proc", "sys")
+    private val KEY_ROOTFS_PATHS = listOf(
+        "bin/sh",
+        "usr/bin/env",
+        "lib/ld-linux-aarch64.so.1",
+        "lib64/ld-linux-x86-64.so.2",
+        "etc/os-release"
+    )
 
     private fun nowStamp(): String {
         return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -240,6 +248,9 @@ object FexRuntimeManager {
         val matchedSubdirs = COMMON_ROOTFS_DIRS.filter { sub ->
             File(rootfsDir, sub).exists()
         }
+        val matchedKeyPaths = KEY_ROOTFS_PATHS.filter { rel ->
+            File(rootfsDir, rel).exists()
+        }
         val (elfArch, elfClass) = inspectElfDetails(fexBinary)
         val execCheck = if (fexBinary.exists()) {
             NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
@@ -264,6 +275,7 @@ object FexRuntimeManager {
             rootfsEntryCount = rootfsEntries,
             rootfsSizeBytes = rootfsBytes,
             rootfsSubdirsPresent = matchedSubdirs,
+            rootfsKeyPathsPresent = matchedKeyPaths,
             lastProbeSummary = probeSummary,
             fullProbeLog = fullLogText,
             fexDirPath = fexRoot.absolutePath
