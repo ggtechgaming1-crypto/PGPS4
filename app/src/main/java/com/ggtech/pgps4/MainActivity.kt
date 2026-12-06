@@ -529,6 +529,7 @@ private fun Pgps4HomeScreen(
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
             Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
+            Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { activeSection = "games" }) {
@@ -631,7 +632,7 @@ private fun Pgps4HomeScreen(
                 }
 
                 "logs" -> {
-                    Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
+                    Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onSnapshotClick) {
                             Text("Snapshot")
@@ -660,6 +661,7 @@ private fun Pgps4HomeScreen(
                         val boundsTag = if (selectedPkg.tableOffsetInBounds) "off:OK" else "off:OOB"
                         val stateTag = when {
                             selectedPkg.sizeBytes <= 0L -> "Empty(0B)"
+                            selectedPkg.isTruncatedHeader -> "Truncated(<4B)"
                             selectedPkg.isCntPkg -> "Valid CNT ($boundsTag)"
                             else -> "Non-CNT"
                         }
@@ -697,6 +699,7 @@ private fun Pgps4HomeScreen(
                                 val boundsTag = if (pkg.tableOffsetInBounds) "in-bounds" else "out-of-range"
                                 val headerLabel = when {
                                     pkg.sizeBytes <= 0L -> "Empty File$idPart"
+                                    pkg.isTruncatedHeader -> "Truncated(<4B)$idPart"
                                     pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, flg:0x${Integer.toHexString(pkg.headerFlags)}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)} [$boundsTag]$idPart)"
                                     else -> "Non-CNT (${pkg.magicHex}$idPart)"
                                 }

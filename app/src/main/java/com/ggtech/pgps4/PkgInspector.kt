@@ -14,6 +14,7 @@ data class PkgInfo(
     val sizeBytes: Long,
     val magicHex: String,
     val isCntPkg: Boolean,
+    val isTruncatedHeader: Boolean,
     val headerVersion: Int,
     val headerFlags: Int,
     val entryCount: Int,
@@ -43,7 +44,8 @@ object PkgInspector {
         val flags: Int,
         val entryCount: Int,
         val tableOffset: Long,
-        val isCnt: Boolean
+        val isCnt: Boolean,
+        val isTruncated: Boolean
     )
 
     private fun extractTitleId(sample: ByteArray, readBytes: Int): String? {
@@ -53,8 +55,11 @@ object PkgInspector {
     }
 
     private fun parseHeader(header: ByteArray, readBytes: Int): ParsedHeader {
+        if (readBytes <= 0) {
+            return ParsedHeader("0x00000000", 0, 0, 0, 0L, isCnt = false, isTruncated = false)
+        }
         if (readBytes < 4) {
-            return ParsedHeader("0x00000000", 0, 0, 0, 0L, false)
+            return ParsedHeader("0x00000000", 0, 0, 0, 0L, isCnt = false, isTruncated = true)
         }
         val magic = ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int
         val isCnt = (magic == PKG_MAGIC_CNT)
@@ -84,7 +89,8 @@ object PkgInspector {
             flags = flags,
             entryCount = entries,
             tableOffset = tableOff,
-            isCnt = isCnt
+            isCnt = isCnt,
+            isTruncated = false
         )
     }
 
@@ -112,6 +118,7 @@ object PkgInspector {
             sizeBytes = size,
             magicHex = parsed.magicHex,
             isCntPkg = parsed.isCnt,
+            isTruncatedHeader = parsed.isTruncated,
             headerVersion = parsed.version,
             headerFlags = parsed.flags,
             entryCount = parsed.entryCount,
@@ -146,6 +153,7 @@ object PkgInspector {
             sizeBytes = size,
             magicHex = parsed.magicHex,
             isCntPkg = parsed.isCnt,
+            isTruncatedHeader = parsed.isTruncated,
             headerVersion = parsed.version,
             headerFlags = parsed.flags,
             entryCount = parsed.entryCount,
