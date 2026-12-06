@@ -3,6 +3,7 @@
 #include <sys/mman.h>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 namespace pgps4 {
 
@@ -717,6 +718,187 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 case 4: { nextRip = readRm(isMem, ea, 8); break; } // JMP
                 case 6: { push64(mod, readRm(isMem, ea, 8)); break; } // PUSH r/m64
                 default: handled = false; break;
+            }
+        } else if (op == 0xC4 || op == 0xC5) {
+            // AVX / VEX 2-byte (C5) & 3-byte (C4) decoder (AMD Jaguar / PS4)
+            bool vexR = false, vexX = false, vexB = false, vexW = false;
+            uint8_t vexMap = 1;
+            uint8_t vexVvvv = 0;
+            uint8_t vexPp = 0;
+            if (op == 0xC5) {
+                uint8_t b1 = code[pos++];
+                vexR = (b1 & 0x80U) == 0;
+                vexVvvv = static_cast<uint8_t>((~(b1 >> 3)) & 0x0FU);
+                vexPp = static_cast<uint8_t>(b1 & 0x03U);
+                vexMap = 1;
+            } else {
+                uint8_t b1 = code[pos++];
+                uint8_t b2 = code[pos++];
+                vexR = (b1 & 0x80U) == 0;
+                vexX = (b1 & 0x40U) == 0;
+                vexB = (b1 & 0x20U) == 0;
+                vexMap = static_cast<uint8_t>(b1 & 0x1FU);
+                vexW = (b2 & 0x80U) != 0;
+                vexVvvv = static_cast<uint8_t>((~(b2 >> 3)) & 0x0FU);
+                vexPp = static_cast<uint8_t>(b2 & 0x03U);
+            }
+            rexR = vexR; rexX = vexX; rexB = vexB; rexW = vexW;
+            hasRex = true;
+            uint8_t vop = code[pos++];
+
+            auto getF32 = [&](uint8_t r, int lane = 0) -> float {
+                float v = 0.0f;
+                std::memcpy(&v, reinterpret_cast<const uint8_t*>(xmm[r & 15]) + lane * 4, 4);
+                return v;
+            };
+            auto setF32 = [&](uint8_t r, float v, int lane = 0) {
+                std::memcpy(reinterpret_cast<uint8_t*>(xmm[r & 15]) + lane * 4, &v, 4);
+            };
+            auto getF64 = [&](uint8_t r, int lane = 0) -> double {
+                double v = 0.0;
+                std::memcpy(&v, reinterpret_cast<const uint8_t*>(xmm[r & 15]) + lane * 8, 8);
+                return v;
+            };
+            auto setF64 = [&](uint8_t r, double v, int lane = 0) {
+                std::memcpy(reinterpret_cast<uint8_t*>(xmm[r & 15]) + lane * 8, &v, 8);
+            };
+
+            if (vexMap == 1 && vop == 0x77) { // VZEROUPPER / VZEROALL
+                nextRip = rip + pos;
+            } else if (vexMap == 1) {
+                uint8_t modrm = code[pos++];
+                uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+                decodeModRm(modrm, ea, reg, isMem);
+                uint8_t dst = reg & 15;
+                uint8_t src1 = vexVvvv & 15;
+                nextRip = rip + pos;
+
+                if (vop == 0x10 || vop == 0x11 || vop == 0x28 || vop == 0x29 || vop == 0x6F || vop == 0x7F) {
+                    bool isStore = (vop == 0x11 || vop == 0x29 || vop == 0x7F);
+                    if (vexPp == 2 && (vop == 0x10 || vop == 0x11)) { // VMOVSS
+                        if (isStore) {
+                            if (isMem) writeMem(mod, ea, xmm[dst], 4);
+                            else { xmm[ea & 15][0] = (xmm[src1][0] & ~0xFFFFFFFFULL) | (xmm[dst][0] & 0xFFFFFFFFULL); xmm[ea & 15][1] = xmm[src1][1]; }
+                        } else {
+                            if (isMem) { xmm[dst][0] = 0; xmm[dst][1] = 0; readMem(mod, ea, xmm[dst], 4); }
+                            else { xmm[dst][0] = (xmm[src1][0] & ~0xFFFFFFFFULL) | (xmm[ea & 15][0] & 0xFFFFFFFFULL); xmm[dst][1] = xmm[src1][1]; }
+                        }
+                    } else if (vexPp == 3 && (vop == 0x10 || vop == 0x11)) { // VMOVSD
+                        if (isStore) {
+                            if (isMem) writeMem(mod, ea, xmm[dst], 8);
+                            else { xmm[ea & 15][0] = xmm[dst][0]; xmm[ea & 15][1] = xmm[src1][1]; }
+                        } else {
+                            if (isMem) { xmm[dst][0] = 0; xmm[dst][1] = 0; readMem(mod, ea, xmm[dst], 8); }
+                            else { xmm[dst][0] = xmm[ea & 15][0]; xmm[dst][1] = xmm[src1][1]; }
+                        }
+                    } else { // 128-bit VMOVAPS/UPS/APD/UPD/DQA/DQU
+                        if (isStore) {
+                            if (isMem) writeMem(mod, ea, xmm[dst], 16);
+                            else std::memcpy(xmm[ea & 15], xmm[dst], 16);
+                        } else {
+                            if (isMem) readMem(mod, ea, xmm[dst], 16);
+                            else std::memcpy(xmm[dst], xmm[ea & 15], 16);
+                        }
+                    }
+                } else if (vop == 0x6E || vop == 0x7E) { // VMOVD / VMOVQ
+                    int sz = vexW ? 8 : 4;
+                    if (vop == 0x6E) {
+                        uint64_t v = readRm(isMem, ea, sz);
+                        xmm[dst][0] = v; xmm[dst][1] = 0;
+                    } else if (vexPp == 2) { // VMOVQ xmm, xmm/m64
+                        uint64_t v = 0;
+                        if (isMem) readMem(mod, ea, &v, 8); else v = xmm[ea & 15][0];
+                        xmm[dst][0] = v; xmm[dst][1] = 0;
+                    } else { // VMOVD/Q r/m, xmm
+                        writeRm(isMem, ea, sz, xmm[dst][0]);
+                    }
+                } else if (vop == 0x2A) { // VCVTSI2SS (pp=2) / VCVTSI2SD (pp=3)
+                    int sz = vexW ? 8 : 4;
+                    uint64_t raw = readRm(isMem, ea, sz);
+                    int64_t iv = vexW ? static_cast<int64_t>(raw) : static_cast<int64_t>(static_cast<int32_t>(raw));
+                    std::memcpy(xmm[dst], xmm[src1], 16);
+                    if (vexPp == 2) setF32(dst, static_cast<float>(iv), 0);
+                    else setF64(dst, static_cast<double>(iv), 0);
+                } else if (vop == 0x2C || vop == 0x2D) { // VCVTTSS2SI / VCVTTSD2SI
+                    int sz = vexW ? 8 : 4;
+                    int64_t iv = 0;
+                    if (vexPp == 2) {
+                        float fv = 0.0f;
+                        if (isMem) readMem(mod, ea, &fv, 4); else fv = getF32(ea & 15, 0);
+                        iv = static_cast<int64_t>(fv);
+                    } else {
+                        double dv = 0.0;
+                        if (isMem) readMem(mod, ea, &dv, 8); else dv = getF64(ea & 15, 0);
+                        iv = static_cast<int64_t>(dv);
+                    }
+                    writeReg(reg, sz, true, static_cast<uint64_t>(iv));
+                } else if (vop == 0x5A) { // VCVTSS2SD (pp=2) / VCVTSD2SS (pp=3)
+                    std::memcpy(xmm[dst], xmm[src1], 16);
+                    if (vexPp == 2) {
+                        float fv = 0.0f;
+                        if (isMem) readMem(mod, ea, &fv, 4); else fv = getF32(ea & 15, 0);
+                        setF64(dst, static_cast<double>(fv), 0);
+                    } else {
+                        double dv = 0.0;
+                        if (isMem) readMem(mod, ea, &dv, 8); else dv = getF64(ea & 15, 0);
+                        setF32(dst, static_cast<float>(dv), 0);
+                    }
+                } else if (vop == 0x58 || vop == 0x5C || vop == 0x59 || vop == 0x5E || vop == 0x51 || vop == 0x5D || vop == 0x5F) {
+                    // VADD(58), VSUB(5C), VMUL(59), VDIV(5E), VSQRT(51), VMIN(5D), VMAX(5F)
+                    auto applyF64 = [&](double a, double b) -> double {
+                        if (vop == 0x58) return a + b;
+                        if (vop == 0x5C) return a - b;
+                        if (vop == 0x59) return a * b;
+                        if (vop == 0x5E) return (b != 0.0) ? (a / b) : 0.0;
+                        if (vop == 0x51) return std::sqrt(b);
+                        if (vop == 0x5D) return (a < b) ? a : b;
+                        return (a > b) ? a : b;
+                    };
+                    if (vexPp == 2) { // Scalar float (SS)
+                        float b = 0.0f;
+                        if (isMem) readMem(mod, ea, &b, 4); else b = getF32(ea & 15, 0);
+                        std::memcpy(xmm[dst], xmm[src1], 16);
+                        setF32(dst, static_cast<float>(applyF64(getF32(src1, 0), b)), 0);
+                    } else if (vexPp == 3) { // Scalar double (SD)
+                        double b = 0.0;
+                        if (isMem) readMem(mod, ea, &b, 8); else b = getF64(ea & 15, 0);
+                        std::memcpy(xmm[dst], xmm[src1], 16);
+                        setF64(dst, applyF64(getF64(src1, 0), b), 0);
+                    } else if (vexPp == 0) { // Packed 4x float (PS)
+                        float b[4]{};
+                        if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                        for (int k = 0; k < 4; ++k) setF32(dst, static_cast<float>(applyF64(getF32(src1, k), b[k])), k);
+                    } else { // Packed 2x double (PD)
+                        double b[2]{};
+                        if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                        for (int k = 0; k < 2; ++k) setF64(dst, applyF64(getF64(src1, k), b[k]), k);
+                    }
+                } else if (vop == 0x54 || vop == 0x56 || vop == 0x57 || vop == 0xEF) { // VAND/VOR/VXOR/VPXOR
+                    uint64_t b[2]{};
+                    if (isMem) readMem(mod, ea, b, 16); else std::memcpy(b, xmm[ea & 15], 16);
+                    if (vop == 0x54) { xmm[dst][0] = xmm[src1][0] & b[0]; xmm[dst][1] = xmm[src1][1] & b[1]; }
+                    else if (vop == 0x56) { xmm[dst][0] = xmm[src1][0] | b[0]; xmm[dst][1] = xmm[src1][1] | b[1]; }
+                    else { xmm[dst][0] = xmm[src1][0] ^ b[0]; xmm[dst][1] = xmm[src1][1] ^ b[1]; }
+                } else if (vop == 0x2E || vop == 0x2F) { // VUCOMISS/SD, VCOMISS/SD
+                    double a = 0.0, b = 0.0;
+                    if (vexPp == 0) {
+                        a = getF32(dst, 0);
+                        float fb = 0.0f;
+                        if (isMem) readMem(mod, ea, &fb, 4); else fb = getF32(ea & 15, 0);
+                        b = fb;
+                    } else {
+                        a = getF64(dst, 0);
+                        if (isMem) readMem(mod, ea, &b, 8); else b = getF64(ea & 15, 0);
+                    }
+                    rflags &= ~(0x1ULL | 0x4ULL | 0x40ULL | 0x80ULL | 0x800ULL);
+                    if (std::isnan(a) || std::isnan(b)) rflags |= (0x1ULL | 0x4ULL | 0x40ULL);
+                    else if (a == b) rflags |= 0x40ULL;
+                    else if (a < b) rflags |= 0x1ULL;
+                } else {
+                    handled = false;
+                }
+            } else {
+                handled = false;
             }
         } else if (op == 0x0F) {
             uint8_t op2 = code[pos++];
