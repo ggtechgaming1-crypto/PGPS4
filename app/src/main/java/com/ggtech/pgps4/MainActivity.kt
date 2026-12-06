@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
@@ -37,7 +38,11 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
 
-    private var pkgFilesState = mutableStateOf(listPkgFiles())
+    private var hasPermissionState = mutableStateOf(false)
+    private var autoRequestedOnce = false
+    private var pkgFilesState = mutableStateOf<List<String>>(emptyList())
+    private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
+    private var selectedTreeUri: Uri? = null
 
     private val pkgPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -54,33 +59,143 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val gameFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            try {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+            } catch (_: Exception) {
+            }
+            selectedTreeUri = treeUri
+            selectedFolderLabelState.value = treeUri.lastPathSegment ?: "Selected Game Folder"
+            scanAndRefreshPkgs()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestStoragePermissionOnLaunch()
-        pkgFilesState.value = listPkgFiles()
+        refreshPermissionAndFiles()
+        if (!hasPermissionState.value && !autoRequestedOnce) {
+            autoRequestedOnce = true
+            requestStoragePermission()
+        }
 
         setContent {
             MaterialTheme {
-                Pgps4HomeScreen(
-                    pkgFiles = pkgFilesState.value,
-                    onRefreshPkgs = { pkgFilesState.value = listPkgFiles() },
-                    onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) }
-                )
+                if (!hasPermissionState.value) {
+                    StoragePermissionGateScreen(
+                        onGrantClick = { requestStoragePermission() },
+                        onRecheckClick = { refreshPermissionAndFiles() }
+                    )
+                } else {
+                    Pgps4HomeScreen(
+                        folderLabel = selectedFolderLabelState.value,
+                        pkgFiles = pkgFilesState.value,
+                        onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
+                        onSelectFolderClick = { gameFolderLauncher.launch(null) },
+                        onRefreshPkgs = { scanAndRefreshPkgs() }
+                    )
+                }
             }
         }
     }
 
-    private fun listPkgFiles(): List<String> {
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionAndFiles()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1001) {
+            refreshPermissionAndFiles()
+        }
+    }
+
+    private fun hasStoragePermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            val readOk = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            val writeOk = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            readOk && writeOk
+        }
+    }
+
+    private fun refreshPermissionAndFiles() {
+        val granted = hasStoragePermission()
+        hasPermissionState.value = granted
+        if (granted) {
+            val pkgDir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
+            if (!pkgDir.exists()) pkgDir.mkdirs()
+            scanAndRefreshPkgs()
+        } else {
+            pkgFilesState.value = emptyList()
+        }
+    }
+
+    private fun listDefaultPkgFiles(): List<String> {
         val dir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
         if (!dir.exists()) return emptyList()
         return dir.listFiles()
             ?.filter { it.isFile }
-            ?.sortedBy { it.name.lowercase() }
             ?.map { it.name }
             ?: emptyList()
     }
 
-    private fun requestStoragePermissionOnLaunch() {
+    private fun listSelectedTreePkgFiles(treeUri: Uri?): List<String> {
+        if (treeUri == null) return emptyList()
+        val found = mutableListOf<String>()
+        try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.MIME_TYPE_DIR
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    if (name != null && mime != DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (name.endsWith(".pkg", true)) {
+                            found.add("[Folder] $name")
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return found
+    }
+
+    private fun scanAndRefreshPkgs() {
+        val combined = (listDefaultPkgFiles() + listSelectedTreePkgFiles(selectedTreeUri))
+            .distinct()
+            .sortedBy { it.lowercase() }
+        pkgFilesState.value = combined
+    }
+
+    private fun requestStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
                 try {
@@ -105,6 +220,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importPkgFile(uri: Uri) {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
         Thread {
             try {
                 val destDir = File(Environment.getExternalStorageDirectory(), "PGPS4/pkg")
@@ -123,7 +242,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 runOnUiThread {
-                    pkgFilesState.value = listPkgFiles()
+                    scanAndRefreshPkgs()
                     Toast.makeText(this, "Imported: ${target.name}", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
@@ -136,10 +255,39 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun StoragePermissionGateScreen(
+    onGrantClick: () -> Unit,
+    onRecheckClick: () -> Unit
+) {
+    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(text = "PGPS4 — Storage Permission Required", style = MaterialTheme.typography.headlineSmall)
+            Text(text = "App mein entry ke liye pehle storage permission allow karo taaki /sdcard/PGPS4/pkg aur runtime folders access ho sakein.")
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onGrantClick) {
+                    Text("Allow Storage")
+                }
+                Button(onClick = onRecheckClick) {
+                    Text("Check Again")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Pgps4HomeScreen(
+    folderLabel: String,
     pkgFiles: List<String>,
-    onRefreshPkgs: () -> Unit,
-    onImportPkgClick: () -> Unit
+    onImportPkgClick: () -> Unit,
+    onSelectFolderClick: () -> Unit,
+    onRefreshPkgs: () -> Unit
 ) {
     var statusMessage by remember { mutableStateOf("Runtime: ARM64 + FEX (Inbuilt Default)") }
 
@@ -153,11 +301,14 @@ private fun Pgps4HomeScreen(
         ) {
             Text(text = "PGPS4", style = MaterialTheme.typography.headlineMedium)
             Text(text = statusMessage)
-            Text(text = "PKG Folder: /sdcard/PGPS4/pkg")
+            Text(text = "Source: $folderLabel")
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onImportPkgClick) {
                     Text("Import PKG")
+                }
+                Button(onClick = onSelectFolderClick) {
+                    Text("Game Folder")
                 }
                 Button(onClick = {
                     statusMessage = "Runtime: ARM64 + FEX Ready"
@@ -167,7 +318,7 @@ private fun Pgps4HomeScreen(
                 }
             }
 
-            Text(text = "Imported PKGs (${pkgFiles.size}):", style = MaterialTheme.typography.titleMedium)
+            Text(text = "PKG Files (${pkgFiles.size}):", style = MaterialTheme.typography.titleMedium)
 
             if (pkgFiles.isEmpty()) {
                 Text(text = "Koi PKG file nahi mili.")
