@@ -521,7 +521,29 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             return res & sizeMask(sz);
         };
 
-        if (op == 0x90) { // NOP
+        if (op == 0x90 && !rexB) { // NOP
+            nextRip = rip + pos;
+        } else if (op >= 0x90 && op <= 0x97) { // XCHG rAX, r
+            uint8_t r = (op - 0x90) | (rexB ? 8 : 0);
+            uint64_t a = readReg(0, opSize, hasRex);
+            uint64_t b = readReg(r, opSize, hasRex);
+            writeReg(0, opSize, hasRex, b);
+            writeReg(r, opSize, hasRex, a);
+            nextRip = rip + pos;
+        } else if (op == 0x98) { // CBW / CWDE / CDQE
+            if (rexW) regs[0] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(regs[0])));
+            else if (has66) writeReg(0, 2, hasRex, static_cast<uint64_t>(static_cast<int16_t>(static_cast<int8_t>(regs[0]))));
+            else regs[0] = static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(regs[0]))));
+            nextRip = rip + pos;
+        } else if (op == 0x86 || op == 0x87) { // XCHG r/m, r
+            int sz = (op == 0x86) ? 1 : opSize;
+            uint8_t modrm = code[pos++];
+            uint64_t ea = 0; uint8_t reg = 0; bool isMem = false;
+            decodeModRm(modrm, ea, reg, isMem);
+            uint64_t a = readRm(isMem, ea, sz);
+            uint64_t b = readReg(reg, sz, hasRex);
+            writeRm(isMem, ea, sz, b);
+            writeReg(reg, sz, hasRex, a);
             nextRip = rip + pos;
         } else if (op == 0x99) { // CDQ / CQO
             if (rexW) regs[2] = (static_cast<int64_t>(regs[0]) < 0) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
