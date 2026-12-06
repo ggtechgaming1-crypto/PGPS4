@@ -5,6 +5,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 data class FexRuntimeState(
     val supportedAbis: List<String>,
@@ -13,8 +17,10 @@ data class FexRuntimeState(
     val fexConfigReady: Boolean,
     val fexBinaryPresent: Boolean,
     val fexBinaryExecutable: Boolean,
+    val fexElfArch: String,
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
+    val lastProbeSummary: String,
     val fexDirPath: String
 ) {
     fun statusLine(): String {
@@ -22,8 +28,8 @@ data class FexRuntimeState(
         val cfg = if (fexConfigReady) "Cfg:OK" else "Cfg:Missing"
         val bin = when {
             !fexBinaryPresent -> "FEX-Bin:Missing"
-            fexBinaryExecutable -> "FEX-Bin:OK(+x)"
-            else -> "FEX-Bin:NoExec"
+            !fexBinaryExecutable -> "FEX-Bin:NoExec($fexElfArch)"
+            else -> "FEX-Bin:OK($fexElfArch)"
         }
         val rfs = if (rootfsPresent) "RootFS:OK($rootfsEntryCount)" else "RootFS:Missing"
         return "$abi | $cfg | $bin | $rfs"
@@ -41,6 +47,32 @@ object FexRuntimeManager {
   "log_dir": "/sdcard/PGPS4/runtime/fex/logs"
 }
 """
+
+    private fun inspectElfArch(file: File): String {
+        if (!file.exists() || !file.isFile || file.length() < 20L) return "None"
+        return try {
+            file.inputStream().use { input ->
+                val header = ByteArray(20)
+                val read = input.read(header)
+                if (read < 20) return "Short"
+                val isElf = header[0] == 0x7F.toByte() &&
+                    header[1] == 'E'.code.toByte() &&
+                    header[2] == 'L'.code.toByte() &&
+                    header[3] == 'F'.code.toByte()
+                if (!isElf) return "NotELF"
+                val eMachine = ByteBuffer.wrap(header, 18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                when (eMachine) {
+                    0xB7 -> "AArch64"
+                    0x3E -> "x86_64"
+                    0x28 -> "ARM32"
+                    0x03 -> "x86"
+                    else -> String.format(Locale.US, "ELF(0x%02X)", eMachine)
+                }
+            }
+        } catch (_: Exception) {
+            "ReadErr"
+        }
+    }
 
     fun ensureAndInspect(pgps4Root: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
@@ -72,6 +104,13 @@ object FexRuntimeManager {
             }
         }
 
+        val probeLog = File(logsDir, "probe.log")
+        val probeSummary = if (probeLog.exists() && probeLog.length() > 0L) {
+            probeLog.readLines().lastOrNull { it.isNotBlank() }?.take(120) ?: "Log empty"
+        } else {
+            "Probe not run yet"
+        }
+
         val rootfsEntries = rootfsDir.listFiles()?.size ?: 0
         val abis = Build.SUPPORTED_ABIS?.toList() ?: emptyList()
 
@@ -82,10 +121,51 @@ object FexRuntimeManager {
             fexConfigReady = configFile.exists() && configFile.length() > 0L,
             fexBinaryPresent = fexBinary.exists() && fexBinary.isFile && fexBinary.length() > 0L,
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
+            fexElfArch = inspectElfArch(fexBinary),
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,
+            lastProbeSummary = probeSummary,
             fexDirPath = fexRoot.absolutePath
         )
+    }
+
+    fun runFexProbe(pgps4Root: File): String {
+        val fexRoot = File(pgps4Root, "runtime/fex")
+        val logsDir = File(fexRoot, "logs")
+        if (!logsDir.exists()) logsDir.mkdirs()
+        val probeLog = File(logsDir, "probe.log")
+        val fexBinary = File(fexRoot, "bin/FEXLoader")
+
+        if (!fexBinary.exists() || !fexBinary.isFile) {
+            val msg = "Probe skipped: FEXLoader missing at ${fexBinary.absolutePath}"
+            probeLog.writeText("$msg\n")
+            return msg
+        }
+
+        return try {
+            val process = ProcessBuilder(fexBinary.absolutePath, "--version")
+                .directory(fexRoot)
+                .redirectErrorStream(true)
+                .start()
+            val finished = process.waitFor(5, TimeUnit.SECONDS)
+            val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+            if (!finished) {
+                process.destroyForcibly()
+                val msg = "Probe timeout (>5s)"
+                probeLog.writeText("$msg\n$output\n")
+                msg
+            } else {
+                val code = process.exitValue()
+                val firstLine = output.lineSequence().firstOrNull { it.isNotBlank() } ?: "no stdout"
+                val msg = "Exit $code: ${firstLine.take(90)}"
+                probeLog.writeText("$msg\n$output\n")
+                msg
+            }
+        } catch (e: Exception) {
+            val msg = "Probe error: ${e.javaClass.simpleName}: ${e.message}"
+            probeLog.writeText("$msg\n")
+            msg
+        }
     }
 
     fun installFexBinary(resolver: ContentResolver, uri: Uri, pgps4Root: File): Result<File> {

@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
+                        onProbeFexClick = { runFexDiagnosticProbe() },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
                 }
@@ -161,6 +162,21 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun runFexDiagnosticProbe() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+            val summary = FexRuntimeManager.runFexProbe(rootDir)
+            runOnUiThread {
+                runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
+                Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 
     private fun hasStoragePermission(): Boolean {
@@ -342,6 +358,7 @@ private fun Pgps4HomeScreen(
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
+    onProbeFexClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -354,6 +371,7 @@ private fun Pgps4HomeScreen(
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
+            Text(text = "Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
             Text(text = "Source: $folderLabel")
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,6 +392,9 @@ private fun Pgps4HomeScreen(
                 }
                 Button(onClick = onPickRootfsClick) {
                     Text("Load RootFS")
+                }
+                Button(onClick = onProbeFexClick) {
+                    Text("Probe FEX")
                 }
             }
 
