@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -23,6 +24,7 @@ data class FexRuntimeState(
     val fexBinaryExecutable: Boolean,
     val fexElfArch: String,
     val fexElfClass: String,
+    val fexInterpreterHint: String,
     val nativeExecCheck: String,
     val rootfsPresent: Boolean,
     val rootfsEntryCount: Int,
@@ -76,6 +78,12 @@ object FexRuntimeManager {
         "lib/ld-linux-aarch64.so.1",
         "lib64/ld-linux-x86-64.so.2",
         "etc/os-release"
+    )
+    private val INTERP_PATTERNS = listOf(
+        "/lib/ld-linux-aarch64.so.1",
+        "/lib64/ld-linux-aarch64.so.1",
+        "/system/bin/linker64",
+        "/lib64/ld-linux-x86-64.so.2"
     )
 
     private fun nowStamp(): String {
@@ -141,35 +149,38 @@ object FexRuntimeManager {
         }
     }
 
-    private fun inspectElfDetails(file: File): Pair<String, String> {
-        if (!file.exists() || !file.isFile || file.length() < 20L) return Pair("None", "-")
+    private fun inspectElfDetails(file: File): Triple<String, String, String> {
+        if (!file.exists() || !file.isFile || file.length() < 20L) return Triple("None", "-", "none")
         return try {
+            val sample = ByteArray(8192)
+            var read = 0
             file.inputStream().use { input ->
-                val header = ByteArray(20)
-                val read = input.read(header)
-                if (read < 20) return Pair("Short", "-")
-                val isElf = header[0] == 0x7F.toByte() &&
-                    header[1] == 'E'.code.toByte() &&
-                    header[2] == 'L'.code.toByte() &&
-                    header[3] == 'F'.code.toByte()
-                if (!isElf) return Pair("NotELF", "-")
-                val elfClass = when (header[4].toInt()) {
-                    1 -> "ELF32"
-                    2 -> "ELF64"
-                    else -> "CLS?"
-                }
-                val eMachine = ByteBuffer.wrap(header, 18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-                val arch = when (eMachine) {
-                    0xB7 -> "AArch64"
-                    0x3E -> "x86_64"
-                    0x28 -> "ARM32"
-                    0x03 -> "x86"
-                    else -> String.format(Locale.US, "0x%02X", eMachine)
-                }
-                Pair(arch, elfClass)
+                read = input.read(sample).coerceAtLeast(0)
             }
+            if (read < 20) return Triple("Short", "-", "none")
+            val isElf = sample[0] == 0x7F.toByte() &&
+                sample[1] == 'E'.code.toByte() &&
+                sample[2] == 'L'.code.toByte() &&
+                sample[3] == 'F'.code.toByte()
+            if (!isElf) return Triple("NotELF", "-", "none")
+            val elfClass = when (sample[4].toInt()) {
+                1 -> "ELF32"
+                2 -> "ELF64"
+                else -> "CLS?"
+            }
+            val eMachine = ByteBuffer.wrap(sample, 18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+            val arch = when (eMachine) {
+                0xB7 -> "AArch64"
+                0x3E -> "x86_64"
+                0x28 -> "ARM32"
+                0x03 -> "x86"
+                else -> String.format(Locale.US, "0x%02X", eMachine)
+            }
+            val blob = String(sample, 0, read, StandardCharsets.ISO_8859_1)
+            val interp = INTERP_PATTERNS.firstOrNull { blob.contains(it) } ?: "static/unknown"
+            Triple(arch, elfClass, interp)
         } catch (_: Exception) {
-            Pair("ReadErr", "-")
+            Triple("ReadErr", "-", "none")
         }
     }
 
@@ -251,7 +262,7 @@ object FexRuntimeManager {
         val matchedKeyPaths = KEY_ROOTFS_PATHS.filter { rel ->
             File(rootfsDir, rel).exists()
         }
-        val (elfArch, elfClass) = inspectElfDetails(fexBinary)
+        val (elfArch, elfClass, interpHint) = inspectElfDetails(fexBinary)
         val execCheck = if (fexBinary.exists()) {
             NativeRuntimeBridge.checkExecutable(fexBinary.absolutePath)
         } else {
@@ -270,6 +281,7 @@ object FexRuntimeManager {
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
             fexElfArch = elfArch,
             fexElfClass = elfClass,
+            fexInterpreterHint = interpHint,
             nativeExecCheck = execCheck,
             rootfsPresent = rootfsEntries > 0,
             rootfsEntryCount = rootfsEntries,

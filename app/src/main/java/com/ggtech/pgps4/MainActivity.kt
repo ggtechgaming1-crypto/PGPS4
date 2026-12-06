@@ -468,6 +468,10 @@ private fun Pgps4HomeScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
+                        text = "Interpreter: ${runtimeState?.fexInterpreterHint ?: "N/A"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
                         text = "Exec Check: ${runtimeState?.nativeExecCheck ?: "N/A"}",
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -592,7 +596,7 @@ private fun Pgps4HomeScreen(
                                 val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
                                 val headerLabel = when {
                                     pkg.sizeBytes <= 0L -> "Empty File$idPart"
-                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}$idPart)"
+                                    pkg.isCntPkg -> "Valid PKG (v${pkg.headerVersion}, e:${pkg.entryCount}, off:0x${java.lang.Long.toHexString(pkg.tableOffset)}$idPart)"
                                     else -> "Non-CNT (${pkg.magicHex}$idPart)"
                                 }
                                 Text(

@@ -16,6 +16,7 @@ data class PkgInfo(
     val isCntPkg: Boolean,
     val headerVersion: Int,
     val entryCount: Int,
+    val tableOffset: Long,
     val detectedTitleId: String?
 ) {
     fun formattedSize(): String {
@@ -43,9 +44,9 @@ object PkgInspector {
     private fun parseHeader(
         header: ByteArray,
         readBytes: Int
-    ): Triple<String, Pair<Int, Int>, Boolean> {
+    ): Triple<String, Triple<Int, Int, Long>, Boolean> {
         if (readBytes < 4) {
-            return Triple("0x00000000", Pair(0, 0), false)
+            return Triple("0x00000000", Triple(0, 0, 0L), false)
         }
         val magic = ByteBuffer.wrap(header, 0, 4).order(ByteOrder.BIG_ENDIAN).int
         val isCnt = (magic == PKG_MAGIC_CNT)
@@ -59,7 +60,16 @@ object PkgInspector {
         } else {
             0
         }
-        return Triple(String.format(Locale.US, "0x%08X", magic), Pair(version, entries), isCnt)
+        val tableOff = if (readBytes >= 24) {
+            ByteBuffer.wrap(header, 16, 8).order(ByteOrder.BIG_ENDIAN).long
+        } else {
+            0L
+        }
+        return Triple(
+            String.format(Locale.US, "0x%08X", magic),
+            Triple(version, entries, tableOff),
+            isCnt
+        )
     }
 
     fun inspectFile(file: File): PkgInfo {
@@ -83,6 +93,7 @@ object PkgInspector {
             isCntPkg = isCnt,
             headerVersion = meta.first,
             entryCount = meta.second,
+            tableOffset = meta.third,
             detectedTitleId = titleId
         )
     }
@@ -114,6 +125,7 @@ object PkgInspector {
             isCntPkg = isCnt,
             headerVersion = meta.first,
             entryCount = meta.second,
+            tableOffset = meta.third,
             detectedTitleId = titleId
         )
     }
