@@ -105,6 +105,10 @@ std::string lookupKnownOrbisNid(const std::string& nid) {
         // Libc / C++ runtime
         {"Q3VBxCXhUHs", "__cxa_atexit"},
         {"8zsu04XNsZ4", "malloc"},
+        {"gQX+4GDQjpM", "malloc"},
+        {"bzQExy189ZI", "_init_env"},
+        {"8G2LB+A3rzg", "atexit"},
+        {"ZtjspkJQ+vw", "_Locksyslock"},
         {"tIhsqj0qsFE", "free"},
         {"Q3VBxCXhUH0", "memset"},
         {"Q3VBxCXhUH1", "memcpy"}

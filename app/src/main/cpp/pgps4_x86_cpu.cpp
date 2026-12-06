@@ -20,6 +20,17 @@ void X86GuestCpu::reset() {
         munmap(tlsBase, kGuestTlsSize);
         tlsBase = nullptr;
     }
+    if (heapBase != nullptr) {
+        munmap(heapBase, kGuestHeapSize);
+        heapBase = nullptr;
+    }
+    heapVaddrLow = 0;
+    heapVaddrHigh = 0;
+    heapCursor = 0;
+    std::memset(ripHistory, 0, sizeof(ripHistory));
+    ripHistIdx = 0;
+    lastLoggedTrap.clear();
+    uniqueTrapsLogged = 0;
     std::memset(regs, 0, sizeof(regs));
     std::memset(xmm, 0, sizeof(xmm));
     rip = 0;
@@ -55,6 +66,17 @@ bool X86GuestCpu::init(const LoadedGuestModule& mod) {
     stackBase = st;
     stackVaddrLow = reinterpret_cast<uint64_t>(st);
     stackVaddrHigh = stackVaddrLow + kGuestStackSize;
+
+    void* hp = mmap(nullptr, kGuestHeapSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (hp == MAP_FAILED) {
+        munmap(tls, kGuestTlsSize);
+        munmap(st, kGuestStackSize);
+        return false;
+    }
+    heapBase = hp;
+    heapVaddrLow = reinterpret_cast<uint64_t>(hp);
+    heapVaddrHigh = heapVaddrLow + kGuestHeapSize;
+    heapCursor = heapVaddrLow + 0x1000ULL;
 
     tlsBase = tls;
     tlsVaddrLow = reinterpret_cast<uint64_t>(tls);
@@ -127,6 +149,9 @@ uint8_t* X86GuestCpu::translatePtr(const LoadedGuestModule& mod, uint64_t addr, 
     if (addr >= tlsVaddrLow && addr + len <= tlsVaddrHigh && addr + len >= addr) {
         return reinterpret_cast<uint8_t*>(addr);
     }
+    if (addr >= heapVaddrLow && addr + len <= heapVaddrHigh && addr + len >= addr) {
+        return reinterpret_cast<uint8_t*>(addr);
+    }
     if (addr >= mod.baseVaddr && (addr - mod.baseVaddr) + len <= mod.arenaSize) {
         return static_cast<uint8_t*>(mod.arenaBase) + (addr - mod.baseVaddr);
     }
@@ -156,6 +181,16 @@ bool X86GuestCpu::pop64(const LoadedGuestModule& mod, uint64_t& outVal) {
     if (!readMem(mod, regs[4], &outVal, 8)) return false;
     regs[4] += 8ULL;
     return true;
+}
+
+uint64_t X86GuestCpu::allocGuestHeap(uint64_t size, uint64_t align) {
+    if (heapBase == nullptr) return 0;
+    if (size == 0) size = 16ULL;
+    if (align < 16ULL) align = 16ULL;
+    uint64_t aligned = (heapCursor + (align - 1ULL)) & ~(align - 1ULL);
+    if (aligned + size > heapVaddrHigh || aligned + size < aligned) return 0;
+    heapCursor = aligned + size;
+    return aligned;
 }
 
 uint64_t X86GuestCpu::readReg(uint8_t idx, int size, bool hasRex) const {
@@ -264,23 +299,29 @@ bool X86GuestCpu::handleHleTrampoline(const LoadedGuestModule& mod) {
     }
 
     uint64_t retVal = 0;
-    if (fnName == "sceVideoOutOpen" || fnName == "scePadOpen" || fnName == "sceAudioOutOpen") {
+    if (fnName == "malloc") {
+        retVal = allocGuestHeap(regs[7], 16ULL);
+    } else if (fnName == "calloc") {
+        retVal = allocGuestHeap(regs[7] * regs[6], 16ULL);
+    } else if (fnName == "sceVideoOutOpen" || fnName == "scePadOpen" || fnName == "sceAudioOutOpen") {
         retVal = 1;
     } else if (fnName == "sceKernelGetProcessTime") {
         retVal = totalInsns * 10ULL;
     }
 
-    if (totalTraps <= 32) {
-        char buf[220];
+    if (fnName != lastLoggedTrap && uniqueTrapsLogged < 48) {
+        lastLoggedTrap = fnName;
+        uniqueTrapsLogged++;
+        char buf[240];
         std::snprintf(
             buf,
             sizeof(buf),
-            "[HLE:Trap #%llu] %s(rdi=0x%llX, rsi=0x%llX) -> %lld",
+            "[HLE:Trap #%llu] %s(rdi=0x%llX, rsi=0x%llX) -> 0x%llX",
             static_cast<unsigned long long>(totalTraps),
             fnName.c_str(),
             static_cast<unsigned long long>(regs[7]),
             static_cast<unsigned long long>(regs[6]),
-            static_cast<long long>(retVal)
+            static_cast<unsigned long long>(retVal)
         );
         appendRuntimeLog(buf);
     }
@@ -352,6 +393,7 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
             continue;
         }
 
+        ripHistory[ripHistIdx++ & 7U] = rip;
         uint8_t code[16]{};
         if (!readMem(mod, rip, code, 15)) {
             if (!readMem(mod, rip, code, 1)) {
@@ -362,6 +404,16 @@ X86CpuReport X86GuestCpu::runBurst(const LoadedGuestModule& mod, uint64_t maxIns
                 rep.state = "Fault";
                 rep.stopReason = haltReason;
                 appendRuntimeLog("[CPU:x86_64] " + haltReason);
+            uint64_t rBase = reinterpret_cast<uint64_t>(mod.arenaBase);
+            std::string trace = "[CPU:TraceVA]";
+            for (uint32_t k = 6; k >= 1; --k) {
+                uint64_t h = ripHistory[(ripHistIdx - k) & 7U];
+                char tb[32];
+                uint64_t va = (h >= rBase && h < rBase + mod.arenaSize) ? (h - rBase + mod.baseVaddr) : h;
+                std::snprintf(tb, sizeof(tb), " 0x%llX", static_cast<unsigned long long>(va));
+                trace += tb;
+            }
+            appendRuntimeLog(trace);
                 break;
             }
         }

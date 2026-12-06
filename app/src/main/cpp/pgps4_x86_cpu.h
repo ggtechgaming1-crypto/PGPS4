@@ -30,6 +30,7 @@ private:
     static constexpr uint64_t kExitSentinelRip   = 0x7FFE00000000ULL;
     static constexpr size_t   kGuestStackSize    = 2ULL * 1024ULL * 1024ULL;
     static constexpr size_t   kGuestTlsSize      = 64ULL * 1024ULL;
+    static constexpr size_t   kGuestHeapSize     = 64ULL * 1024ULL * 1024ULL;
 
     uint64_t regs[16]{};     // 0:RAX..7:RDI, 8:R8..15:R15
     uint64_t xmm[16][2]{};   // 16 x 128-bit XMM registers
@@ -45,6 +46,16 @@ private:
     uint64_t tlsVaddrLow = 0;
     uint64_t tlsVaddrHigh = 0;
 
+    void* heapBase = nullptr;
+    uint64_t heapVaddrLow = 0;
+    uint64_t heapVaddrHigh = 0;
+    uint64_t heapCursor = 0;
+
+    uint64_t ripHistory[8]{};
+    uint32_t ripHistIdx = 0;
+    std::string lastLoggedTrap;
+    uint32_t uniqueTrapsLogged = 0;
+
     bool initialized = false;
     bool halted = false;
     std::string haltReason;
@@ -58,6 +69,7 @@ private:
     bool writeMem(const LoadedGuestModule& mod, uint64_t addr, const void* src, size_t len) const;
     bool push64(const LoadedGuestModule& mod, uint64_t val);
     bool pop64(const LoadedGuestModule& mod, uint64_t& outVal);
+    uint64_t allocGuestHeap(uint64_t size, uint64_t align = 16ULL);
 
     uint64_t readReg(uint8_t idx, int size, bool hasRex) const;
     void writeReg(uint8_t idx, int size, bool hasRex, uint64_t val);
