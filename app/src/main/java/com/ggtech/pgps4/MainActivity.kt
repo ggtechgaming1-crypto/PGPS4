@@ -39,7 +39,7 @@ class MainActivity : ComponentActivity() {
     private var autoRequestedOnce = false
     private var pkgItemsState = mutableStateOf<List<PkgInfo>>(emptyList())
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
-    private var fexStatusState = mutableStateOf<FexStatus?>(null)
+    private var runtimeState = mutableStateOf<FexRuntimeState?>(null)
     private var selectedTreeUri: Uri? = null
 
     private val pkgPickerLauncher = registerForActivityResult(
@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     Pgps4HomeScreen(
                         folderLabel = selectedFolderLabelState.value,
-                        fexStatus = fexStatusState.value,
+                        runtimeState = runtimeState.value,
                         pkgItems = pkgItemsState.value,
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
@@ -138,13 +138,11 @@ class MainActivity : ComponentActivity() {
         hasPermissionState.value = granted
         if (granted) {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-            val pkgDir = File(rootDir, "pkg")
-            if (!pkgDir.exists()) pkgDir.mkdirs()
-            fexStatusState.value = FexRuntimeCheck.inspectEnvironment(rootDir)
+            runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
             scanAndRefreshPkgs()
         } else {
             pkgItemsState.value = emptyList()
-            fexStatusState.value = null
+            runtimeState.value = null
         }
     }
 
@@ -196,7 +194,7 @@ class MainActivity : ComponentActivity() {
 
     private fun scanAndRefreshPkgs() {
         val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
-        fexStatusState.value = FexRuntimeCheck.inspectEnvironment(rootDir)
+        runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
         val combined = (inspectDefaultPkgFiles() + inspectSelectedTreePkgFiles(selectedTreeUri))
             .distinctBy { it.name }
             .sortedBy { it.name.lowercase() }
@@ -292,7 +290,7 @@ private fun StoragePermissionGateScreen(
 @Composable
 private fun Pgps4HomeScreen(
     folderLabel: String,
-    fexStatus: FexStatus?,
+    runtimeState: FexRuntimeState?,
     pkgItems: List<PkgInfo>,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
@@ -307,7 +305,7 @@ private fun Pgps4HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
-            Text(text = fexStatus?.summaryText() ?: "Checking environment...")
+            Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
             Text(text = "Source: $folderLabel")
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
