@@ -34,6 +34,16 @@ object NativeRuntimeBridge {
         return try { nativeTestFastmemTrap() } catch (t: Throwable) { "FastmemTrap:Err(${t.javaClass.simpleName})" }
     }
 
+    fun runHleKernelTest(): String {
+        if (!loaded) return "HLE-Kernel:NativeNotLoaded"
+        return try { nativeRunHleKernelTest() } catch (t: Throwable) { "HLE-Kernel:Err(${t.javaClass.simpleName})" }
+    }
+
+    fun runGnmPm4DecoderTest(): String {
+        if (!loaded) return "GNM-PM4:NativeNotLoaded"
+        return try { nativeRunGnmPm4DecoderTest() } catch (t: Throwable) { "GNM-PM4:Err(${t.javaClass.simpleName})" }
+    }
+
     fun checkExecutable(path: String): String {
         if (!loaded) return "Native:NotLoaded"
         return try { nativeCheckExecutable(path) } catch (t: Throwable) { "Native:Err(${t.javaClass.simpleName})" }
@@ -103,6 +113,8 @@ object NativeRuntimeBridge {
     private external fun nativeInspectJitAndCpu(): String
     private external fun nativeTestGuestAddressSpace(): String
     private external fun nativeTestFastmemTrap(): String
+    private external fun nativeRunHleKernelTest(): String
+    private external fun nativeRunGnmPm4DecoderTest(): String
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String
     private external fun nativeInspectVulkan(): String

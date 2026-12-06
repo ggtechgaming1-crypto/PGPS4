@@ -72,6 +72,8 @@ class MainActivity : ComponentActivity() {
     private var jitCpuInfoState = mutableStateOf("JIT/CPU:Pending")
     private var guestVaInfoState = mutableStateOf("GuestVA:Pending")
     private var fastmemResultState = mutableStateOf("FastmemTrap:Not run yet")
+    private var hleKernelResultState = mutableStateOf("HLE-Kernel:Not run yet")
+    private var gnmPm4ResultState = mutableStateOf("GNM-PM4:Not run yet")
     private var vulkanInfoState = mutableStateOf("Vulkan:Pending")
     private var vulkanPs4CompatState = mutableStateOf("PS4-Vulkan:Pending")
     private var spirvComputeResultState = mutableStateOf("SPIRV-Compute:Not run yet")
@@ -229,6 +231,8 @@ class MainActivity : ComponentActivity() {
                         jitCpuInfo = jitCpuInfoState.value,
                         guestVaInfo = guestVaInfoState.value,
                         fastmemResult = fastmemResultState.value,
+                        hleKernelResult = hleKernelResultState.value,
+                        gnmPm4Result = gnmPm4ResultState.value,
                         vulkanInfo = vulkanInfoState.value,
                         vulkanPs4Compat = vulkanPs4CompatState.value,
                         spirvComputeResult = spirvComputeResultState.value,
@@ -246,6 +250,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onRunSpirvCompute = { runSpirvComputePipelineTest() },
                         onRunFastmemTrap = { runFastmemTrapTest() },
+                        onRunHleKernelTest = { runHleKernelTest() },
+                        onRunGnmPm4Test = { runGnmPm4Test() },
                         onRunVramBench = { runVramBandwidthBench() },
                         onPlayAudioTone = { runAudioToneTest() },
                         controllerState = controllerState.value,
@@ -383,6 +389,28 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    private fun runHleKernelTest() {
+        hleKernelResultState.value = "Running DirectMem16M + Usleep + Pthread test..."
+        Thread {
+            val res = NativeRuntimeBridge.runHleKernelTest()
+            runOnUiThread {
+                hleKernelResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    private fun runGnmPm4Test() {
+        gnmPm4ResultState.value = "Decoding AMD GCN / PS4 GNM PM4 Type-3 stream..."
+        Thread {
+            val res = NativeRuntimeBridge.runGnmPm4DecoderTest()
+            runOnUiThread {
+                gnmPm4ResultState.value = res
+                Toast.makeText(this, res.take(90), Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
     private fun exportPreflightReport() {
         if (!hasStoragePermission()) {
             requestStoragePermission()
@@ -409,9 +437,22 @@ class MainActivity : ComponentActivity() {
                 } else {
                     NativeRuntimeBridge.testFastmemTrap()
                 }
+                val hleNow = if (hleKernelResultState.value.startsWith("HLE-Kernel:OK")) {
+                    hleKernelResultState.value
+                } else {
+                    NativeRuntimeBridge.runHleKernelTest()
+                }
+                val pm4Now = if (gnmPm4ResultState.value.startsWith("GNM-PM4:OK")) {
+                    gnmPm4ResultState.value
+                } else {
+                    NativeRuntimeBridge.runGnmPm4DecoderTest()
+                }
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val report = Ps4LaunchPreflight.buildReport(
-                    stateNow, vfsNow, sysNow, jitNow, vaNow, trapNow, vkNow, ps4VkNow,
+                    stateNow, vfsNow, sysNow,
+                    "$jitNow | $hleNow",
+                    vaNow, trapNow, vkNow,
+                    "$ps4VkNow | $pm4Now",
                     spirvNow, vramBenchResultState.value, audioNow, pads.size,
                     selectedPkgState.value, inspectedBinState.value
                 )
@@ -427,6 +468,8 @@ class MainActivity : ComponentActivity() {
                     audioInfoState.value = audioNow
                     spirvComputeResultState.value = spirvNow
                     fastmemResultState.value = trapNow
+                    hleKernelResultState.value = hleNow
+                    gnmPm4ResultState.value = pm4Now
                     preflightReportTextState.value = report.reportText
                     Toast.makeText(this, "Preflight ${report.passedCount}/${report.totalCount} saved: ${outFile.name}", Toast.LENGTH_LONG).show()
                 }
@@ -633,9 +676,9 @@ class MainActivity : ComponentActivity() {
                 val pads = DualShockInputMapper.inspectConnectedGamepads()
                 val msg = FexRuntimeManager.appendDiagnosticSnapshot(
                     rootDir, currentState, currentNative,
-                    "$currentJitCpu | ${fastmemResultState.value}",
+                    "$currentJitCpu | ${fastmemResultState.value} | ${hleKernelResultState.value}",
                     currentGuestVa, currentVulkan,
-                    "$currentPs4Vk | ${spirvComputeResultState.value}",
+                    "$currentPs4Vk | ${spirvComputeResultState.value} | ${gnmPm4ResultState.value}",
                     "${vulkanLoopStatsState.value} | ${vramBenchResultState.value}",
                     currentAudio, selectedPkgState.value, inspectedBinState.value, pads.size
                 )
@@ -893,6 +936,8 @@ private fun Pgps4HomeScreen(
     jitCpuInfo: String,
     guestVaInfo: String,
     fastmemResult: String,
+    hleKernelResult: String,
+    gnmPm4Result: String,
     vulkanInfo: String,
     vulkanPs4Compat: String,
     spirvComputeResult: String,
@@ -905,6 +950,8 @@ private fun Pgps4HomeScreen(
     onToggleVulkanLoop: () -> Unit,
     onRunSpirvCompute: () -> Unit,
     onRunFastmemTrap: () -> Unit,
+    onRunHleKernelTest: () -> Unit,
+    onRunGnmPm4Test: () -> Unit,
     onRunVramBench: () -> Unit,
     onPlayAudioTone: () -> Unit,
     controllerState: DualShockState,
@@ -1052,13 +1099,19 @@ private fun Pgps4HomeScreen(
                         }
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onRunFastmemTrap) { Text("Fastmem Trap") }
+                            Button(onClick = onRunHleKernelTest) { Text("HLE Kernel") }
+                            Button(onClick = onRunGnmPm4Test) { Text("GNM PM4") }
+                        }
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onPlayAudioTone) { Text("48kHz Audio") }
-                            Button(onClick = onRefreshAll) { Text("Re-Probe") }
+                            Button(onClick = onRefreshAll) { Text("Re-Probe HW") }
                         }
                         Text(text = vulkanLoopStats, style = MaterialTheme.typography.bodySmall)
                         Text(text = spirvComputeResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = vramBenchResult, style = MaterialTheme.typography.bodySmall)
                         Text(text = fastmemResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = hleKernelResult, style = MaterialTheme.typography.bodySmall)
+                        Text(text = gnmPm4Result, style = MaterialTheme.typography.bodySmall)
                         Text(text = audioInfo, style = MaterialTheme.typography.bodySmall)
 
                         Text(text = "Vulkan GPU", style = MaterialTheme.typography.titleMedium)
