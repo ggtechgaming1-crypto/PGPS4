@@ -657,7 +657,7 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeGetGameSessionStatus(JNIEnv* env
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeGetGameSessionLog(JNIEnv* env, jobject /* thiz */) {
-    std::string logText = pgps4::getRuntimeLogTail(2800);
+    std::string logText = pgps4::getRuntimeLogTail(16000);
     return env->NewStringUTF(logText.c_str());
 }
 

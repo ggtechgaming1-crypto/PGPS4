@@ -1,6 +1,11 @@
 package com.ggtech.pgps4
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.Surface
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
@@ -165,26 +170,7 @@ fun GamePlayScreen(
                 }
             }
 
-            // Toggleable Live Boot / HLE Log Drawer
-            if (showLogPanel) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth(0.86f)
-                        .height(190.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xE00B1220))
-                        .border(1.dp, Color(0xFF3A7AFE), RoundedCornerShape(10.dp))
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = sessionLog,
-                        color = Color(0xFFD9ECFF),
-                        fontSize = 11.sp,
-                        modifier = Modifier.verticalScroll(rememberScrollState())
-                    )
-                }
-            }
+
 
             // Ergonomic Landscape DualShock 4 Overlay
             if (showControls) {
@@ -256,6 +242,52 @@ fun GamePlayScreen(
                             onTouchMaskChange(OrbisTouchMasks.CROSS, it)
                         }
                     }
+                }
+            }
+            // Toggleable Live Boot / HLE Log Drawer (rendered above touch controls with 1-tap Copy)
+            if (showLogPanel) {
+                val ctx = LocalContext.current
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.90f)
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xF20B1220))
+                        .border(1.dp, Color(0xFF3A7AFE), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PGPS4 Live Session Log",
+                            color = Color(0xFF9EC5FF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Button(
+                            onClick = {
+                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("PGPS4 Log", sessionLog))
+                                Toast.makeText(ctx, "Full log copied!", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.height(28.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        ) { Text("Copy Log", fontSize = 11.sp) }
+                    }
+                    Text(
+                        text = sessionLog,
+                        color = Color(0xFFD9ECFF),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                    )
                 }
             }
         }
