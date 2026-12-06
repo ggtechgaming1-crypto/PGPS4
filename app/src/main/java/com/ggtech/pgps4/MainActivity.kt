@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private var pkgItemsState = mutableStateOf<List<PkgInfo>>(emptyList())
     private var selectedFolderLabelState = mutableStateOf("Default: /sdcard/PGPS4/pkg")
     private var runtimeState = mutableStateOf<FexRuntimeState?>(null)
+    private var nativeInfoState = mutableStateOf("Native:Pending")
     private var selectedTreeUri: Uri? = null
 
     private val pkgPickerLauncher = registerForActivityResult(
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
         refreshPermissionAndFiles()
         if (!hasPermissionState.value && !autoRequestedOnce) {
             autoRequestedOnce = true
@@ -138,6 +140,7 @@ class MainActivity : ComponentActivity() {
                     Pgps4HomeScreen(
                         folderLabel = selectedFolderLabelState.value,
                         runtimeState = runtimeState.value,
+                        nativeInfo = nativeInfoState.value,
                         pkgItems = pkgItemsState.value,
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
@@ -153,6 +156,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        nativeInfoState.value = NativeRuntimeBridge.inspectSystem()
         refreshPermissionAndFiles()
     }
 
@@ -175,7 +179,9 @@ class MainActivity : ComponentActivity() {
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
             val summary = FexRuntimeManager.runFexProbe(rootDir)
+            val nativeNow = NativeRuntimeBridge.inspectSystem()
             runOnUiThread {
+                nativeInfoState.value = nativeNow
                 runtimeState.value = FexRuntimeManager.ensureAndInspect(rootDir)
                 Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
             }
@@ -356,6 +362,7 @@ private fun StoragePermissionGateScreen(
 private fun Pgps4HomeScreen(
     folderLabel: String,
     runtimeState: FexRuntimeState?,
+    nativeInfo: String,
     pkgItems: List<PkgInfo>,
     onImportPkgClick: () -> Unit,
     onSelectFolderClick: () -> Unit,
@@ -376,6 +383,7 @@ private fun Pgps4HomeScreen(
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineMedium)
             Text(text = runtimeState?.statusLine() ?: "Checking runtime...")
+            Text(text = nativeInfo, style = MaterialTheme.typography.bodySmall)
             Text(text = "Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}")
             Text(text = "Source: $folderLabel")
 

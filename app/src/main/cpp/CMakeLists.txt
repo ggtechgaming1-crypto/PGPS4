@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.22.1)
+project("pgps4_native")
+
+add_library(
+    pgps4_native
+    SHARED
+    pgps4_native.cpp
+)
+
+find_library(
+    log-lib
+    log
+)
+
+target_link_libraries(
+    pgps4_native
+    ${log-lib}
+)
