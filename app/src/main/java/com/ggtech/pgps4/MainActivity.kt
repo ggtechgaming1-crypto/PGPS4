@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
                         onSelectFolderClick = { gameFolderLauncher.launch(null) },
                         onPickFexBinClick = { fexBinPickerLauncher.launch(arrayOf("*/*")) },
                         onPickRootfsClick = { rootfsFolderLauncher.launch(null) },
+                        onSyncConfigClick = { syncFexConfig() },
                         onProbeFexClick = { runFexDiagnosticProbe() },
                         onRefreshPkgs = { scanAndRefreshPkgs() }
                     )
@@ -169,6 +170,28 @@ class MainActivity : ComponentActivity() {
         if (requestCode == 1001) {
             refreshPermissionAndFiles()
         }
+    }
+
+    private fun syncFexConfig() {
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        Thread {
+            try {
+                val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
+                val threads = FexRuntimeManager.writeSyncedConfig(rootDir)
+                val updated = FexRuntimeManager.ensureAndInspect(rootDir)
+                runOnUiThread {
+                    runtimeState.value = updated
+                    Toast.makeText(this, "Synced fex_default.json (threads=$threads)", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Config sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun runFexDiagnosticProbe() {
@@ -369,6 +392,7 @@ private fun Pgps4HomeScreen(
     onSelectFolderClick: () -> Unit,
     onPickFexBinClick: () -> Unit,
     onPickRootfsClick: () -> Unit,
+    onSyncConfigClick: () -> Unit,
     onProbeFexClick: () -> Unit,
     onRefreshPkgs: () -> Unit
 ) {
@@ -402,6 +426,10 @@ private fun Pgps4HomeScreen(
                 "fex" -> {
                     Text(text = "FEX Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}", style = MaterialTheme.typography.bodySmall)
                     Text(
+                        text = "Readiness: ${runtimeState?.readinessDetail() ?: "N/A"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
                         text = "Exec Check: ${runtimeState?.nativeExecCheck ?: "N/A"}",
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -419,6 +447,9 @@ private fun Pgps4HomeScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onSyncConfigClick) {
+                            Text("Sync Config")
+                        }
                         Button(onClick = onProbeFexClick) {
                             Text("Probe FEX")
                         }

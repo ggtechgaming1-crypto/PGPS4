@@ -19,6 +19,7 @@ data class PkgInfo(
     val detectedTitleId: String?
 ) {
     fun formattedSize(): String {
+        if (sizeBytes <= 0L) return "0.00 MB"
         val mb = sizeBytes / (1024.0 * 1024.0)
         return if (mb >= 1024.0) {
             String.format(Locale.US, "%.2f GB", mb / 1024.0)
@@ -62,14 +63,16 @@ object PkgInspector {
     }
 
     fun inspectFile(file: File): PkgInfo {
-        val size = if (file.exists()) file.length() else 0L
+        val size = if (file.exists() && file.isFile) file.length().coerceAtLeast(0L) else 0L
         val sample = ByteArray(4096)
         var read = 0
-        try {
-            file.inputStream().use { input ->
-                read = input.read(sample).coerceAtLeast(0)
+        if (size > 0L) {
+            try {
+                file.inputStream().use { input ->
+                    read = input.read(sample).coerceAtLeast(0)
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
         val titleId = extractTitleId(sample, read)
         val (magicHex, meta, isCnt) = parseHeader(sample, read)
@@ -98,7 +101,7 @@ object PkgInspector {
                     if (n <= 0) break
                     totalRead += n
                 }
-                size = totalRead
+                size = totalRead.coerceAtLeast(0L)
             }
         } catch (_: Exception) {
         }

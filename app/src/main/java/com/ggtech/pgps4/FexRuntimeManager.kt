@@ -15,6 +15,7 @@ data class FexRuntimeState(
     val isArm64Device: Boolean,
     val pkgDirReady: Boolean,
     val fexConfigReady: Boolean,
+    val configuredThreads: Int,
     val fexBinaryPresent: Boolean,
     val fexBinaryExecutable: Boolean,
     val fexElfArch: String,
@@ -29,7 +30,7 @@ data class FexRuntimeState(
 ) {
     fun statusLine(): String {
         val abi = if (isArm64Device) "ARM64:OK" else "ARM64:NO"
-        val cfg = if (fexConfigReady) "Cfg:OK" else "Cfg:Missing"
+        val cfg = if (fexConfigReady) "Cfg:OK(t$configuredThreads)" else "Cfg:Missing"
         val bin = when {
             !fexBinaryPresent -> "FEX-Bin:Missing"
             !fexBinaryExecutable -> "FEX-Bin:NoExec($fexElfArch)"
@@ -38,21 +39,47 @@ data class FexRuntimeState(
         val rfs = if (rootfsPresent) "RootFS:OK($rootfsEntryCount)" else "RootFS:Missing"
         return "$abi | $cfg | $bin | $rfs"
     }
+
+    fun readinessDetail(): String {
+        if (!isArm64Device) return "Device is not arm64-v8a"
+        if (!fexBinaryPresent) return "FEXLoader binary missing in runtime/fex/bin"
+        if (fexElfArch != "AArch64" || fexElfClass != "ELF64") {
+            return "FEXLoader arch mismatch ($fexElfArch/$fexElfClass); expected AArch64/ELF64"
+        }
+        if (!fexBinaryExecutable) return "FEXLoader not executable ($nativeExecCheck)"
+        if (!rootfsPresent) return "RootFS directory is empty"
+        return "ARM64 + FEXLoader(AArch64/ELF64) + RootFS files present"
+    }
 }
 
 object FexRuntimeManager {
 
     private val COMMON_ROOTFS_DIRS = listOf("usr", "lib", "etc", "var", "tmp", "dev", "proc", "sys")
 
-    private const val DEFAULT_FEX_CONFIG = """{
+    private fun buildDefaultConfigJson(threads: Int): String {
+        val safeThreads = threads.coerceAtLeast(1)
+        return """{
   "arch": "arm64",
   "backend": "fex",
+  "threads": $safeThreads,
   "pkg_dir": "/sdcard/PGPS4/pkg",
   "rootfs_dir": "/sdcard/PGPS4/runtime/fex/rootfs",
   "fex_binary": "/sdcard/PGPS4/runtime/fex/bin/FEXLoader",
   "log_dir": "/sdcard/PGPS4/runtime/fex/logs"
 }
 """
+    }
+
+    private fun readConfiguredThreads(configFile: File, fallbackThreads: Int): Int {
+        if (!configFile.exists() || !configFile.isFile) return fallbackThreads
+        return try {
+            val content = configFile.readText()
+            val match = Regex("\"threads\"\\s*:\\s*(\\d+)").find(content)
+            match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: fallbackThreads
+        } catch (_: Exception) {
+            fallbackThreads
+        }
+    }
 
     private fun inspectElfDetails(file: File): Pair<String, String> {
         if (!file.exists() || !file.isFile || file.length() < 20L) return Pair("None", "-")
@@ -86,6 +113,16 @@ object FexRuntimeManager {
         }
     }
 
+    fun writeSyncedConfig(pgps4Root: File): Int {
+        val fexRoot = File(pgps4Root, "runtime/fex")
+        val configDir = File(fexRoot, "config")
+        if (!configDir.exists()) configDir.mkdirs()
+        val configFile = File(configDir, "fex_default.json")
+        val cpuThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        configFile.writeText(buildDefaultConfigJson(cpuThreads))
+        return cpuThreads
+    }
+
     fun ensureAndInspect(pgps4Root: File): FexRuntimeState {
         val pkgDir = File(pgps4Root, "pkg")
         val fexRoot = File(pgps4Root, "runtime/fex")
@@ -100,13 +137,15 @@ object FexRuntimeManager {
         if (!configDir.exists()) configDir.mkdirs()
         if (!logsDir.exists()) logsDir.mkdirs()
 
+        val defaultThreads = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val configFile = File(configDir, "fex_default.json")
-        if (!configFile.exists()) {
+        if (!configFile.exists() || configFile.length() == 0L) {
             try {
-                configFile.writeText(DEFAULT_FEX_CONFIG)
+                configFile.writeText(buildDefaultConfigJson(defaultThreads))
             } catch (_: Exception) {
             }
         }
+        val activeThreads = readConfiguredThreads(configFile, defaultThreads)
 
         val fexBinary = File(binDir, "FEXLoader")
         if (fexBinary.exists() && !fexBinary.canExecute()) {
@@ -145,6 +184,7 @@ object FexRuntimeManager {
             isArm64Device = abis.contains("arm64-v8a"),
             pkgDirReady = pkgDir.exists() && pkgDir.isDirectory,
             fexConfigReady = configFile.exists() && configFile.length() > 0L,
+            configuredThreads = activeThreads,
             fexBinaryPresent = fexBinary.exists() && fexBinary.isFile && fexBinary.length() > 0L,
             fexBinaryExecutable = fexBinary.exists() && fexBinary.canExecute(),
             fexElfArch = elfArch,
