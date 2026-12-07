@@ -1,7 +1,14 @@
 #include "pgps4_fex_bridge.h"
+#include "pgps4_runtime_core.h"
 
 #include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
+#include <memory>
 #include <mutex>
+#include <setjmp.h>
+#include <signal.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #if defined(PGPS4_ENABLE_FEX_JIT)
@@ -63,6 +70,8 @@ public:
 #include <FEXCore/Core/HostFeatures.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/HLE/SyscallHandler.h>
+#include <FEXCore/Utils/AllocatorHooks.h>
+#include <FEXCore/Utils/LogManager.h>
 #include <type_traits>
 #endif
 
@@ -70,6 +79,99 @@ namespace pgps4 {
 
 #if defined(PGPS4_ENABLE_FEX_JIT)
 namespace {
+
+template <typename F>
+struct FirstArg;
+template <typename R, typename A1, typename A2>
+struct FirstArg<R (*)(A1, A2)> {
+    using type = A1;
+};
+using FexMsgLevel = FirstArg<LogMan::Msg::MsgHandler>::type;
+
+static constexpr int kGuardedSigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT, SIGFPE};
+static constexpr size_t kGuardedSigCount = sizeof(kGuardedSigs) / sizeof(kGuardedSigs[0]);
+
+static std::mutex gFexInitMutex;
+static bool gFexGlobalInitDone = false;
+static struct sigaction gPrevSigActions[kGuardedSigCount]{};
+
+static thread_local sigjmp_buf gFexJmpBuf;
+static thread_local volatile sig_atomic_t gFexGuardActive = 0;
+static thread_local volatile sig_atomic_t gFexCaughtSig = 0;
+static thread_local volatile uintptr_t gFexCaughtPc = 0;
+static thread_local volatile uintptr_t gFexCaughtAddr = 0;
+static thread_local const char* gFexStage = "Idle";
+static thread_local char gFexThrowMsg[256]{};
+
+static void pgps4FexCrashSignalHandler(int sig, siginfo_t* info, void* uctx) {
+    if (gFexGuardActive) {
+        gFexGuardActive = 0;
+        gFexCaughtSig = sig;
+        gFexCaughtAddr = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;
+        gFexCaughtPc = 0;
+#if defined(__aarch64__)
+        if (uctx) {
+            gFexCaughtPc = static_cast<uintptr_t>(
+                reinterpret_cast<ucontext_t*>(uctx)->uc_mcontext.pc
+            );
+        }
+#endif
+        siglongjmp(gFexJmpBuf, sig != 0 ? sig : 1);
+    }
+
+    for (size_t i = 0; i < kGuardedSigCount; ++i) {
+        if (kGuardedSigs[i] == sig) {
+            const auto& prev = gPrevSigActions[i];
+            if ((prev.sa_flags & SA_SIGINFO) && prev.sa_sigaction) {
+                prev.sa_sigaction(sig, info, uctx);
+                return;
+            }
+            if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN && prev.sa_handler != nullptr) {
+                prev.sa_handler(sig);
+                return;
+            }
+            sigaction(sig, &prev, nullptr);
+            raise(sig);
+            return;
+        }
+    }
+}
+
+struct FexSignalGuardScope {
+    FexSignalGuardScope() {
+        struct sigaction sa{};
+        sa.sa_sigaction = &pgps4FexCrashSignalHandler;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        for (size_t i = 0; i < kGuardedSigCount; ++i) {
+            sigaction(kGuardedSigs[i], &sa, &gPrevSigActions[i]);
+        }
+    }
+    ~FexSignalGuardScope() {
+        gFexGuardActive = 0;
+        for (size_t i = 0; i < kGuardedSigCount; ++i) {
+            sigaction(kGuardedSigs[i], &gPrevSigActions[i], nullptr);
+        }
+    }
+};
+
+static void pgps4FexThrowHandler(const char* msg) {
+    if (msg) {
+        std::snprintf(gFexThrowMsg, sizeof(gFexThrowMsg), "%s", msg);
+    } else {
+        std::snprintf(gFexThrowMsg, sizeof(gFexThrowMsg), "Unknown FEXCore throw");
+    }
+    if (gFexGuardActive) {
+        gFexGuardActive = 0;
+        siglongjmp(gFexJmpBuf, 99);
+    }
+}
+
+static void pgps4FexMsgHandler(FexMsgLevel /*level*/, const char* msg) {
+    if (msg && msg[0] != '\0') {
+        appendRuntimeLog(std::string("[FEXCore:Msg] ") + msg);
+    }
+}
 
 class Pgps4SignalDelegator final : public FEXCore::SignalDelegator {
 public:
@@ -123,8 +225,6 @@ struct FexRuntimeHolder {
     }
 };
 
-std::once_flag gFexConfigOnce;
-
 } // namespace
 #endif
 
@@ -154,14 +254,74 @@ bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
         return false;
     }
 
-    std::call_once(gFexConfigOnce, []() {
+    std::lock_guard<std::mutex> initLock(gFexInitMutex);
+    gFexThrowMsg[0] = '\0';
+    gFexCaughtSig = 0;
+    gFexCaughtPc = 0;
+    gFexCaughtAddr = 0;
+    gFexStage = "Start";
+
+    FexSignalGuardScope sigGuard;
+    int jumpCode = sigsetjmp(gFexJmpBuf, 1);
+    if (jumpCode != 0) {
+        char diag[384];
+        if (jumpCode == 99) {
+            std::snprintf(
+                diag,
+                sizeof(diag),
+                "FEXCore ARM64 JIT: Caught Throw @%s -> %s",
+                gFexStage,
+                gFexThrowMsg
+            );
+        } else {
+            Dl_info dlInfo{};
+            const char* symName = "unknown";
+            uintptr_t relOff = 0;
+            if (gFexCaughtPc != 0 && dladdr(reinterpret_cast<void*>(gFexCaughtPc), &dlInfo) != 0) {
+                if (dlInfo.dli_sname) symName = dlInfo.dli_sname;
+                if (dlInfo.dli_fbase) {
+                    relOff = gFexCaughtPc - reinterpret_cast<uintptr_t>(dlInfo.dli_fbase);
+                }
+            }
+            std::snprintf(
+                diag,
+                sizeof(diag),
+                "FEXCore ARM64 JIT: Caught sig=%d @%s | addr=0x%llX | off=0x%llX (%s)",
+                static_cast<int>(gFexCaughtSig),
+                gFexStage,
+                static_cast<unsigned long long>(gFexCaughtAddr),
+                static_cast<unsigned long long>(relOff),
+                symName
+            );
+        }
+        detailStatus_ = diag;
+        appendRuntimeLog(std::string("[FEXCore:Guard] ") + diag);
+        return false;
+    }
+
+    gFexGuardActive = 1;
+
+    if (!gFexGlobalInitDone) {
+        gFexStage = "LogMan";
+        LogMan::Throw::InstallHandler(&pgps4FexThrowHandler);
+        LogMan::Msg::InstallHandler(&pgps4FexMsgHandler);
+
+        gFexStage = "SetupHooks";
+        long ps = sysconf(_SC_PAGESIZE);
+        size_t pageSize = (ps > 0) ? static_cast<size_t>(ps) : 4096ULL;
+        FEXCore::Allocator::SetupHooks(pageSize);
+
+        gFexStage = "ConfigInit";
         FEXCore::Config::Initialize();
         FEXCore::Config::ReloadMetaLayer();
-    });
+        gFexGlobalInitDone = true;
+    }
 
+    gFexStage = "AllocHolder";
     auto* holder = new FexRuntimeHolder();
     holder->syscallHandler = std::make_unique<Pgps4SyscallHandler>(ctx.arenaBase, ctx.arenaSize);
 
+    gFexStage = "HostFeatures";
     FEXCore::HostFeatures features{};
     features.DCacheLineLog2 = 4;
     features.SupportsAtomics = 1;
@@ -170,38 +330,47 @@ bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
     features.CPUMIDRs.resize(8, 0x410FD034U);
     features.ProcessPID = static_cast<uint32_t>(getpid());
 
+    gFexStage = "CreateNewContext";
     holder->ctx = FEXCore::Context::Context::CreateNewContext(features);
     if (!holder->ctx) {
+        gFexGuardActive = 0;
         delete holder;
         detailStatus_ = "FEXCore ARM64 JIT: CreateNewContext failed";
         return false;
     }
 
+    gFexStage = "SetHandlers";
     holder->ctx->SetSignalDelegator(&holder->signalDelegator);
     holder->ctx->SetSyscallHandler(holder->syscallHandler.get());
 
+    gFexStage = "InitCore";
     if (!holder->ctx->InitCore()) {
+        gFexGuardActive = 0;
         delete holder;
         detailStatus_ = "FEXCore ARM64 JIT: InitCore failed";
         return false;
     }
 
+    gFexStage = "CreateThread";
     FEXCore::Core::CPUState initState{};
     initState.rip = ctx.entryRip;
     initState.gregs[4] = ctx.stackRsp;
 
     holder->thread = holder->ctx->CreateThread(&initState);
     if (!holder->thread) {
+        gFexGuardActive = 0;
         delete holder;
         detailStatus_ = "FEXCore ARM64 JIT: CreateThread failed";
         return false;
     }
 
+    gFexStage = "CompileRIPCount";
     if (ctx.entryRip >= ctx.arenaBase && ctx.entryRip < (ctx.arenaBase + ctx.arenaSize)) {
         holder->ctx->CompileRIPCount(holder->thread, ctx.entryRip, 8);
         entryJitCompiled_ = true;
     }
 
+    gFexGuardActive = 0;
     fexRuntimeHandle_ = holder;
     initialized_ = true;
 
