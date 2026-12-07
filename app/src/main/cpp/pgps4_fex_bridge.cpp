@@ -212,6 +212,8 @@ private:
 };
 
 struct FexRuntimeHolder {
+    FEXCore::Core::CPUState::gdt_segment gdt[32]{};
+    FEXCore::Core::CPUState::gdt_segment ldt[32]{};
     Pgps4SignalDelegator signalDelegator{};
     std::unique_ptr<Pgps4SyscallHandler> syscallHandler;
     fextl::unique_ptr<FEXCore::Context::Context> ctx;
@@ -313,6 +315,7 @@ bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
 
         gFexStage = "ConfigInit";
         FEXCore::Config::Initialize();
+        FEXCore::Config::Set(FEXCore::Config::ConfigOption::CONFIG_IS64BIT_MODE, "1");
         FEXCore::Config::ReloadMetaLayer();
         gFexGlobalInitDone = true;
     }
@@ -352,9 +355,28 @@ bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
     }
 
     gFexStage = "CreateThread";
+    auto setup64CodeSeg = [](FEXCore::Core::CPUState::gdt_segment& seg) {
+        seg.Limit0 = 0xFFFF;
+        seg.Limit1 = 0xF;
+        seg.Type = 0xB;
+        seg.S = 1;
+        seg.DPL = 3;
+        seg.P = 1;
+        seg.L = 1;
+        seg.D = 0;
+        seg.G = 1;
+    };
+    setup64CodeSeg(holder->gdt[0]);
+    setup64CodeSeg(holder->gdt[6]); // selector 0x33 -> index 6, RPL 3
+
     FEXCore::Core::CPUState initState{};
     initState.rip = ctx.entryRip;
     initState.gregs[4] = ctx.stackRsp;
+    initState.cs_idx = 0x33;
+    initState.fs_cached = ctx.fsBase;
+    initState.mxcsr = 0x1F80;
+    initState.segment_arrays[0] = holder->gdt;
+    initState.segment_arrays[1] = holder->ldt;
 
     holder->thread = holder->ctx->CreateThread(&initState);
     if (!holder->thread) {
