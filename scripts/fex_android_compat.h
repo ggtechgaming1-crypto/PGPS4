@@ -28,11 +28,9 @@ static inline void* pvalloc(size_t size) noexcept {
 }
 #endif
 
-#if __ANDROID_API__ < 29
-static inline ssize_t getdents64(int fd, void* dirp, size_t count) noexcept {
+static inline ssize_t getdents64(int fd, void* dirp, size_t count) {
     return syscall(SYS_getdents64, fd, dirp, count);
 }
-#endif
 #endif
 
 #include <atomic>
