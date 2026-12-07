@@ -109,18 +109,7 @@ jobs:
 
       - name: Build FEXCore Static Library
         run: |
-          cat << 'GETDENTS_EOF' >> fex_build/android_compat.h
-#ifndef PGPS4_GETDENTS64_COMPAT
-#define PGPS4_GETDENTS64_COMPAT
-#if defined(__ANDROID__) && __ANDROID_API__ < 29
-#include <unistd.h>
-#include <sys/syscall.h>
-static inline ssize_t getdents64(int fd, void* dirp, size_t count) {
-    return syscall(SYS_getdents64, fd, dirp, count);
-}
-#endif
-#endif
-GETDENTS_EOF
+          printf '\n#ifndef PGPS4_GETDENTS64_COMPAT\n#define PGPS4_GETDENTS64_COMPAT\n#if defined(__ANDROID__) && __ANDROID_API__ < 29\n#include <unistd.h>\n#include <sys/syscall.h>\nstatic inline ssize_t getdents64(int fd, void* dirp, size_t count) { return syscall(SYS_getdents64, fd, dirp, count); }\n#endif\n#endif\n' >> fex_build/android_compat.h
           cmake --build fex_build --target FEXCore -j$(nproc)
           TARGETS=$(ninja -C fex_build -t targets all | grep -iE '(FEXCore|fmt|SoftFloat|vixl|Common|xxhash).*\.a:' | cut -d: -f1 | tr '\n' ' ')
           echo "Building extra static libs: $TARGETS"
