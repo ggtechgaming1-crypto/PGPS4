@@ -45,6 +45,9 @@ set(PGPS4_FEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fexcore")
 if(EXISTS "${PGPS4_FEX_ROOT}/fex_build/FEXCore/Source/libFEXCore.a")
     message(STATUS "PGPS4: Linking FEXCore ARM64 JIT + dependencies")
     file(GLOB_RECURSE PGPS4_FEX_LIBS "${PGPS4_FEX_ROOT}/fex_build/*.a")
+    list(SORT PGPS4_FEX_LIBS)
+    target_compile_features(pgps4_native PRIVATE cxx_std_20)
+    target_compile_options(pgps4_native PRIVATE -std=gnu++20)
     target_compile_definitions(pgps4_native PRIVATE PGPS4_ENABLE_FEX_JIT=1)
     target_include_directories(pgps4_native PRIVATE
         "${PGPS4_FEX_ROOT}/fex_src/FEXCore/include"
@@ -53,5 +56,8 @@ if(EXISTS "${PGPS4_FEX_ROOT}/fex_build/FEXCore/Source/libFEXCore.a")
         "${PGPS4_FEX_ROOT}/fex_src/FEXHeaderUtils"
         "${PGPS4_FEX_ROOT}/fex_src/External/unordered_dense/include"
     )
-    target_link_libraries(pgps4_native -Wl,--start-group ${PGPS4_FEX_LIBS} -Wl,--end-group)
+    target_link_libraries(pgps4_native
+        -Wl,--start-group ${PGPS4_FEX_LIBS} -Wl,--end-group
+        ${log-lib} android dl z m
+    )
 endif()
