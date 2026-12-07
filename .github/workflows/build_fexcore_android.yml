@@ -55,7 +55,7 @@ jobs:
           LIBS=$(find fex_build -name "*.a" | sort)
           "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" \
             --target=aarch64-linux-android29 \
-            -shared -fPIC -std=gnu++20 -fuse-ld=lld -static-libstdc++ \
+            -shared -fPIC -std=gnu++20 -fuse-ld=lld -static-libstdc++ -include "$PWD/scripts/fex_android_compat.h" \
             -I"$PWD/fex_src/FEXCore/include" \
             -I"$PWD/fex_build/include" \
             -I"$PWD/fex_src/External/fmt/include" \
