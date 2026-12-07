@@ -1,5 +1,6 @@
 #include "pgps4_runtime_core.h"
 #include "pgps4_x86_cpu.h"
+#include "pgps4_fex_bridge.h"
 
 #include <jni.h>
 #include <android/native_window_jni.h>
@@ -43,6 +44,12 @@ static std::thread gSessionThread;
 
 static LoadedGuestModule gActiveModule{};
 static X86GuestCpu gGuestCpu{};
+static std::mutex gFexBridgeMutex;
+static FexJitBridge gFexBridge{};
+
+static uint64_t pgps4FexThunkEntry(uint64_t /*trapAddr*/, FexThunkFrame* /*frame*/) {
+    return 0;
+}
 static HleTelemetry gTelemetry{};
 static SessionPadInput gSessionPad{};
 static void* gDirectMemPool = nullptr;
@@ -83,6 +90,18 @@ static bool initOrbisHleSubsystems(const LoadedGuestModule& mod) {
     appendRuntimeLog("[HLE:libScePad] scePadOpen(user=0x10000000) -> handle=1 (DualShock 4)");
     appendRuntimeLog("[HLE:libSceAudioOut] sceAudioOutOpen(48000Hz, stereo, 256 samples) -> handle=1");
     appendRuntimeLog("[HLE:libSceVideoOut] sceVideoOutOpen(MAIN) -> handle=1 (Vulkan Swapchain)");
+
+    {
+        std::lock_guard<std::mutex> fexLock(gFexBridgeMutex);
+        FexGuestContext fexCtx{};
+        fexCtx.arenaBase = reinterpret_cast<uint64_t>(mod.arenaBase);
+        fexCtx.arenaSize = mod.arenaSize;
+        fexCtx.baseVaddr = mod.baseVaddr;
+        uint64_t relEntry = (mod.entryVaddr >= mod.baseVaddr) ? (mod.entryVaddr - mod.baseVaddr) : mod.entryVaddr;
+        fexCtx.entryRip = fexCtx.arenaBase + relEntry;
+        gFexBridge.initialize(fexCtx, &pgps4FexThunkEntry);
+        appendRuntimeLog("[FEXCore:JIT] " + gFexBridge.detailedStatus());
+    }
 
     bool cpuOk = gGuestCpu.init(mod);
     X86CpuReport initRep{};
@@ -566,6 +585,10 @@ static void stopGameSessionInternal() {
         gSessionThread.join();
     }
     gGuestCpu.reset();
+    {
+        std::lock_guard<std::mutex> fexLock(gFexBridgeMutex);
+        gFexBridge.shutdown();
+    }
     releaseDirectMemPool();
     unloadGuestModule(gActiveModule);
 }
@@ -681,4 +704,11 @@ Java_com_ggtech_pgps4_NativeRuntimeBridge_nativePushSessionPad(
     pgps4::gSessionPad.ry = static_cast<uint8_t>(std::clamp(static_cast<int>(ry), 0, 255));
     pgps4::gSessionPad.l2 = static_cast<uint8_t>(std::clamp(static_cast<int>(l2), 0, 255));
     pgps4::gSessionPad.r2 = static_cast<uint8_t>(std::clamp(static_cast<int>(r2), 0, 255));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeRuntimeBridge_nativeGetFexBridgeStatus(JNIEnv* env, jobject /* thiz */) {
+    std::lock_guard<std::mutex> fexLock(pgps4::gFexBridgeMutex);
+    std::string st = pgps4::gFexBridge.detailedStatus();
+    return env->NewStringUTF(st.c_str());
 }

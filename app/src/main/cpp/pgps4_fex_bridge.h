@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include "pgps4_cpu_backend.h"
 
 namespace pgps4 {
@@ -32,15 +33,19 @@ public:
     ~FexJitBridge();
 
     bool initialize(const FexGuestContext& ctx, HleThunkCallback cb);
+    void shutdown();
     bool isAvailable() const;
     const char* statusString() const;
+    std::string detailedStatus() const;
     uint64_t dispatchThunk(uint64_t trapAddr, FexThunkFrame* frame) const;
 
 private:
     FexGuestContext guestCtx_{};
     HleThunkCallback thunkCb_ = nullptr;
-    void* fexContextHandle_ = nullptr;
+    void* fexRuntimeHandle_ = nullptr;
     bool initialized_ = false;
+    bool entryJitCompiled_ = false;
+    std::string detailStatus_ = "FEXCore-ARM64-JIT (Idle)";
 };
 
 } // namespace pgps4

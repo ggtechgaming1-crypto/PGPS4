@@ -74,6 +74,11 @@ object NativeRuntimeBridge {
         return try { nativeGetGameSessionStatus() } catch (t: Throwable) { "Session:Err(${t.javaClass.simpleName})" }
     }
 
+    fun getFexBridgeStatus(): String {
+        if (!loaded) return "FEXCore ARM64 JIT: NativeNotLoaded"
+        return try { nativeGetFexBridgeStatus() } catch (t: Throwable) { "FEXCore ARM64 JIT: Err(${t.javaClass.simpleName})" }
+    }
+
     fun getGameSessionLog(): String {
         if (!loaded) return "Runtime log unavailable."
         return try { nativeGetGameSessionLog() } catch (t: Throwable) { "LogErr:${t.javaClass.simpleName}" }
@@ -162,6 +167,7 @@ object NativeRuntimeBridge {
     private external fun nativeStopGameSession(): String
     private external fun nativeGetGameSessionStatus(): String
     private external fun nativeGetGameSessionLog(): String
+    private external fun nativeGetFexBridgeStatus(): String
     private external fun nativePushSessionPad(buttons: Int, lx: Int, ly: Int, rx: Int, ry: Int, l2: Int, r2: Int)
     private external fun nativeCheckExecutable(path: String): String
     private external fun nativeCheckMountNoExec(path: String): String

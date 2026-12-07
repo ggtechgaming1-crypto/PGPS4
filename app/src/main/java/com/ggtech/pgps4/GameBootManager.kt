@@ -82,7 +82,10 @@ object GameBootManager {
         return NativeRuntimeBridge.stopGameSession()
     }
 
-    fun getFexBridgeNote(): String = fexOutputNote
+    fun getFexBridgeNote(): String {
+        val embedded = NativeRuntimeBridge.getFexBridgeStatus()
+        return if (embedded.contains("Embedded Active") || embedded.contains("FEXCore ARM64 JIT:")) embedded else fexOutputNote
+    }
 
     fun pushPad(state: DualShockState) {
         val mask = state.pressedButtons.fold(0) { acc, b ->
@@ -104,6 +107,10 @@ object GameBootManager {
         val unpackedElf = File(sessionDir, "eboot_unpacked.elf")
         val hasRootfs = rootfsDir.exists() && (rootfsDir.listFiles()?.isNotEmpty() == true)
 
+        val embeddedFex = NativeRuntimeBridge.getFexBridgeStatus()
+        if (embeddedFex.contains("Embedded Active")) {
+            return embeddedFex
+        }
         if (!stagedFex.exists() || !stagedFex.canExecute()) {
             return "FEX CPU: Not staged (HLE + Vulkan VideoOut LIVE; FEX/VFS tab se FEXLoader load+stage karo)"
         }

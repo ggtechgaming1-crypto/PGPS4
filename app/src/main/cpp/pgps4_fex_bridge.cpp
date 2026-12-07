@@ -1,5 +1,9 @@
 #include "pgps4_fex_bridge.h"
 
+#include <cstdio>
+#include <mutex>
+#include <unistd.h>
+
 #if defined(PGPS4_ENABLE_FEX_JIT)
 #include <atomic>
 #if !defined(__cpp_lib_atomic_ref)
@@ -53,48 +57,173 @@ public:
 } // namespace std
 #endif
 
+#include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
+#include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/HostFeatures.h>
+#include <FEXCore/Core/SignalDelegator.h>
+#include <FEXCore/HLE/SyscallHandler.h>
+#include <type_traits>
 #endif
 
 namespace pgps4 {
 
-FexJitBridge::~FexJitBridge() {
 #if defined(PGPS4_ENABLE_FEX_JIT)
-    if (fexContextHandle_) {
-        auto* holder = static_cast<fextl::unique_ptr<FEXCore::Context::Context>*>(fexContextHandle_);
+namespace {
+
+class Pgps4SignalDelegator final : public FEXCore::SignalDelegator {
+public:
+    uintptr_t GetThunkCallbackRET() const override { return 0; }
+};
+
+class Pgps4SyscallHandler final : public FEXCore::HLE::SyscallHandler {
+public:
+    Pgps4SyscallHandler(uint64_t arenaBase, uint64_t arenaSize)
+        : arenaBase_(arenaBase), arenaSize_(arenaSize) {}
+
+    void HandleSyscall(FEXCore::Core::CpuStateFrame* /*Frame*/) override {}
+
+    FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
+        FEXCore::Core::InternalThreadState* /*Thread*/,
+        uint64_t Address
+    ) override {
+        if (Address >= arenaBase_ && Address < (arenaBase_ + arenaSize_)) {
+            return {arenaBase_, arenaSize_, false};
+        }
+        return {Address & ~0xFFFULL, 0x1000ULL, false};
+    }
+
+    using SectionLookupResult = decltype(
+        std::declval<FEXCore::HLE::SyscallHandler*>()->LookupExecutableFileSection(nullptr, 0)
+    );
+
+    SectionLookupResult LookupExecutableFileSection(
+        FEXCore::Core::InternalThreadState* /*Thread*/,
+        uint64_t /*GuestAddr*/
+    ) override {
+        return std::nullopt;
+    }
+
+private:
+    uint64_t arenaBase_ = 0;
+    uint64_t arenaSize_ = 0;
+};
+
+struct FexRuntimeHolder {
+    Pgps4SignalDelegator signalDelegator{};
+    std::unique_ptr<Pgps4SyscallHandler> syscallHandler;
+    fextl::unique_ptr<FEXCore::Context::Context> ctx;
+    FEXCore::Core::InternalThreadState* thread = nullptr;
+
+    ~FexRuntimeHolder() {
+        if (ctx && thread) {
+            ctx->DestroyThread(thread);
+            thread = nullptr;
+        }
+    }
+};
+
+std::once_flag gFexConfigOnce;
+
+} // namespace
+#endif
+
+FexJitBridge::~FexJitBridge() {
+    shutdown();
+}
+
+void FexJitBridge::shutdown() {
+#if defined(PGPS4_ENABLE_FEX_JIT)
+    if (fexRuntimeHandle_) {
+        auto* holder = static_cast<FexRuntimeHolder*>(fexRuntimeHandle_);
         delete holder;
-        fexContextHandle_ = nullptr;
+        fexRuntimeHandle_ = nullptr;
     }
 #endif
+    initialized_ = false;
+    entryJitCompiled_ = false;
 }
 
 bool FexJitBridge::initialize(const FexGuestContext& ctx, HleThunkCallback cb) {
+    shutdown();
     guestCtx_ = ctx;
     thunkCb_ = cb;
 #if defined(PGPS4_ENABLE_FEX_JIT)
     if (!cb || ctx.arenaBase == 0 || ctx.arenaSize == 0) {
-        initialized_ = false;
+        detailStatus_ = "FEXCore ARM64 JIT: Invalid guest arena";
         return false;
     }
+
+    std::call_once(gFexConfigOnce, []() {
+        FEXCore::Config::Initialize();
+        FEXCore::Config::ReloadMetaLayer();
+    });
+
+    auto* holder = new FexRuntimeHolder();
+    holder->syscallHandler = std::make_unique<Pgps4SyscallHandler>(ctx.arenaBase, ctx.arenaSize);
+
     FEXCore::HostFeatures features{};
-    auto fexCtx = FEXCore::Context::Context::CreateNewContext(features);
-    if (!fexCtx) {
-        initialized_ = false;
+    features.DCacheLineLog2 = 4;
+    features.SupportsAtomics = 1;
+    features.ProcessFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
+    features.ProcessFeatures.Is64BitMode = 1;
+    features.CPUMIDRs.resize(8, 0x410FD034U);
+    features.ProcessPID = static_cast<uint32_t>(getpid());
+
+    holder->ctx = FEXCore::Context::Context::CreateNewContext(features);
+    if (!holder->ctx) {
+        delete holder;
+        detailStatus_ = "FEXCore ARM64 JIT: CreateNewContext failed";
         return false;
     }
-    fexContextHandle_ = new fextl::unique_ptr<FEXCore::Context::Context>(std::move(fexCtx));
+
+    holder->ctx->SetSignalDelegator(&holder->signalDelegator);
+    holder->ctx->SetSyscallHandler(holder->syscallHandler.get());
+
+    if (!holder->ctx->InitCore()) {
+        delete holder;
+        detailStatus_ = "FEXCore ARM64 JIT: InitCore failed";
+        return false;
+    }
+
+    FEXCore::Core::CPUState initState{};
+    initState.rip = ctx.entryRip;
+    initState.gregs[4] = ctx.stackRsp;
+
+    holder->thread = holder->ctx->CreateThread(&initState);
+    if (!holder->thread) {
+        delete holder;
+        detailStatus_ = "FEXCore ARM64 JIT: CreateThread failed";
+        return false;
+    }
+
+    if (ctx.entryRip >= ctx.arenaBase && ctx.entryRip < (ctx.arenaBase + ctx.arenaSize)) {
+        holder->ctx->CompileRIPCount(holder->thread, ctx.entryRip, 8);
+        entryJitCompiled_ = true;
+    }
+
+    fexRuntimeHandle_ = holder;
     initialized_ = true;
+
+    char buf[192];
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "FEXCore ARM64 JIT: Embedded Active | InitCore:OK | Entry@0x%llX %s",
+        static_cast<unsigned long long>(ctx.entryRip - ctx.arenaBase + ctx.baseVaddr),
+        entryJitCompiled_ ? "JIT-Compiled" : "Ready"
+    );
+    detailStatus_ = buf;
     return true;
 #else
-    initialized_ = false;
+    detailStatus_ = "FEXCore ARM64 JIT: Standby (Interpreter -O3)";
     return false;
 #endif
 }
 
 bool FexJitBridge::isAvailable() const {
 #if defined(PGPS4_ENABLE_FEX_JIT)
-    return initialized_ && (fexContextHandle_ != nullptr);
+    return initialized_ && (fexRuntimeHandle_ != nullptr);
 #else
     return false;
 #endif
@@ -102,10 +231,14 @@ bool FexJitBridge::isAvailable() const {
 
 const char* FexJitBridge::statusString() const {
 #if defined(PGPS4_ENABLE_FEX_JIT)
-    return isAvailable() ? "FEXCore-ARM64-JIT (Context Active)" : "FEXCore-ARM64-JIT (Ready)";
+    return isAvailable() ? "FEXCore-ARM64-JIT (Embedded Active)" : "FEXCore-ARM64-JIT (Ready)";
 #else
     return "FEXCore-ARM64-JIT (Standby - Interpreter -O3 Active)";
 #endif
+}
+
+std::string FexJitBridge::detailedStatus() const {
+    return detailStatus_;
 }
 
 uint64_t FexJitBridge::dispatchThunk(uint64_t trapAddr, FexThunkFrame* frame) const {
