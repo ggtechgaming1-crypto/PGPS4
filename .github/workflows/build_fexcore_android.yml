@@ -19,83 +19,18 @@ jobs:
         run: |
           git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/FEX-Emu/FEX.git fex_src
 
-      - name: Patch FEX CMake & Add Android atomic_ref Compat
-        run: |
-          python3 - << 'PY'
-          with open("fex_src/CMakeLists.txt", "r") as f:
-              s = f.read()
-          s = s.replace(
-              'CMAKE_SYSTEM_NAME STREQUAL "Linux"',
-              '(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")'
-          )
-          with open("fex_src/CMakeLists.txt", "w") as f:
-              f.write(s)
-          PY
-          mkdir -p fex_build
-          cat << 'COMPAT' > fex_build/android_compat.h
-          #pragma once
-          #include <atomic>
-          #if !defined(__cpp_lib_atomic_ref)
-          namespace std {
-          template <typename T>
-          class atomic_ref {
-              T* ptr_;
-          public:
-              explicit atomic_ref(T& obj) noexcept : ptr_(&obj) {}
-              atomic_ref(const atomic_ref&) noexcept = default;
-              atomic_ref& operator=(const atomic_ref&) = delete;
-              T load(memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_load_n(ptr_, static_cast<int>(mo));
-              }
-              void store(T desired, memory_order mo = memory_order_seq_cst) const noexcept {
-                  __atomic_store_n(ptr_, desired, static_cast<int>(mo));
-              }
-              T exchange(T desired, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_exchange_n(ptr_, desired, static_cast<int>(mo));
-              }
-              bool compare_exchange_weak(T& expected, T desired, memory_order success, memory_order failure) const noexcept {
-                  return __atomic_compare_exchange_n(ptr_, &expected, desired, true, static_cast<int>(success), static_cast<int>(failure));
-              }
-              bool compare_exchange_weak(T& expected, T desired, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return compare_exchange_weak(expected, desired, mo, mo);
-              }
-              bool compare_exchange_strong(T& expected, T desired, memory_order success, memory_order failure) const noexcept {
-                  return __atomic_compare_exchange_n(ptr_, &expected, desired, false, static_cast<int>(success), static_cast<int>(failure));
-              }
-              bool compare_exchange_strong(T& expected, T desired, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return compare_exchange_strong(expected, desired, mo, mo);
-              }
-              T fetch_add(T arg, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_fetch_add(ptr_, arg, static_cast<int>(mo));
-              }
-              T fetch_sub(T arg, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_fetch_sub(ptr_, arg, static_cast<int>(mo));
-              }
-              T fetch_and(T arg, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_fetch_and(ptr_, arg, static_cast<int>(mo));
-              }
-              T fetch_or(T arg, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_fetch_or(ptr_, arg, static_cast<int>(mo));
-              }
-              T fetch_xor(T arg, memory_order mo = memory_order_seq_cst) const noexcept {
-                  return __atomic_fetch_xor(ptr_, arg, static_cast<int>(mo));
-              }
-              operator T() const noexcept { return load(); }
-              T operator=(T desired) const noexcept { store(desired); return desired; }
-          };
-          } // namespace std
-          #endif
-          COMPAT
+      - name: Patch FEX CMake for Android
+        run: python3 scripts/patch_fex_cmake.py
 
-      - name: Configure FEXCore for Android ARM64 (NDK)
+      - name: Configure FEXCore for Android ARM64 (API 29)
         run: |
           NDK_PATH="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/27.3.13750724}"
           cmake -S fex_src -B fex_build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-28 \
+            -DANDROID_PLATFORM=android-29 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_FLAGS="-include $PWD/fex_build/android_compat.h" \
+            -DCMAKE_CXX_FLAGS="-include $PWD/scripts/fex_android_compat.h" \
             -DBUILD_TESTS=OFF \
             -DENABLE_LTO=OFF \
             -DENABLE_JEMALLOC=OFF \
@@ -107,16 +42,30 @@ jobs:
             -DCMAKE_CXX_MODULE_STD=OFF \
             -DFMT_MODULE=OFF
 
-      - name: Build FEXCore Static Library
+      - name: Build FEXCore & All Dependency Static Libs
         run: |
-          printf '\n#ifndef PGPS4_GETDENTS64_COMPAT\n#define PGPS4_GETDENTS64_COMPAT\n#if defined(__ANDROID__) && __ANDROID_API__ < 29\n#include <unistd.h>\n#include <sys/syscall.h>\nstatic inline ssize_t getdents64(int fd, void* dirp, size_t count) { return syscall(SYS_getdents64, fd, dirp, count); }\n#endif\n#endif\n' >> fex_build/android_compat.h
-          cmake --build fex_build --target FEXCore -j$(nproc)
-          TARGETS=$(ninja -C fex_build -t targets all | grep -iE '(FEXCore|fmt|SoftFloat|vixl|Common|xxhash).*\.a:' | cut -d: -f1 | tr '\n' ' ')
-          echo "Building extra static libs: $TARGETS"
-          if [ -n "$TARGETS" ]; then
-            ninja -C fex_build -j$(nproc) $TARGETS
-          fi
+          TARGETS=$(ninja -C fex_build -t targets all | grep -E '^(FEXCore|CodeEmitter|External/(fmt|SoftFloat|cephes|xxhash)).*\.a:' | cut -d: -f1 | tr '\n' ' ')
+          echo "Building static targets: $TARGETS"
+          ninja -C fex_build -j$(nproc) $TARGETS
           find fex_build -name "*.a" -exec ls -lh {} +
+
+      - name: Self-Test Link (Verify Zero Undefined Symbols)
+        run: |
+          NDK_PATH="${ANDROID_NDK_HOME:-/usr/local/lib/android/sdk/ndk/27.3.13750724}"
+          LIBS=$(find fex_build -name "*.a" | sort)
+          "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" \
+            --target=aarch64-linux-android29 \
+            -shared -fPIC -std=gnu++20 -fuse-ld=lld -static-libstdc++ \
+            -I"$PWD/fex_src/FEXCore/include" \
+            -I"$PWD/fex_build/include" \
+            -I"$PWD/fex_src/External/fmt/include" \
+            -I"$PWD/fex_src/FEXHeaderUtils" \
+            -I"$PWD/fex_src/External/unordered_dense/include" \
+            scripts/fex_link_probe.cpp \
+            -Wl,--start-group $LIBS -Wl,--end-group \
+            -Wl,--no-undefined -llog -lm -ldl \
+            -o /tmp/libfex_link_probe.so
+          ls -lh /tmp/libfex_link_probe.so
 
       - name: Upload FEXCore ARM64 Artifact
         uses: actions/upload-artifact@v4
