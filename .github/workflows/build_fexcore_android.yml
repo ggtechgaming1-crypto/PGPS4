@@ -110,6 +110,12 @@ jobs:
       - name: Build FEXCore Static Library
         run: |
           cmake --build fex_build --target FEXCore -j$(nproc)
+          TARGETS=$(ninja -C fex_build -t targets all | grep -iE '(FEXCore|fmt|SoftFloat|vixl|Common|xxhash).*\.a:' | cut -d: -f1 | tr '\n' ' ')
+          echo "Building extra static libs: $TARGETS"
+          if [ -n "$TARGETS" ]; then
+            ninja -C fex_build -j$(nproc) $TARGETS
+          fi
+          find fex_build -name "*.a" -exec ls -lh {} +
 
       - name: Upload FEXCore ARM64 Artifact
         uses: actions/upload-artifact@v4
