@@ -1,0 +1,268 @@
+package com.ggtech.pgps4
+
+import android.content.Context
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.zip.ZipInputStream
+
+data class GameConfig(
+    val runtimeMode: String = "GLIBC",
+    val audioBackend: String = "SDL",
+    val isDevKit: Boolean = false,
+    val copyGPUBuffers: Boolean = false,
+    val readbacks: Boolean = false,
+    val nullGpu: Boolean = false,
+    val logType: String = "sync",
+    val vblankDivider: Int = 1,
+    val resLabel: String = "720p",
+    val box64BigBlock: Int = 0,
+    val box64StrongMem: Int = 2,
+    val box64SafeFlags: Int = 2,
+    val box64Forward: Int = 128,
+    val patch60Fps: Boolean = true,
+    val patchSkipIntro: Boolean = false,
+    val patchNoMotionBlur: Boolean = false
+)
+
+data class TurnipDriverEntry(
+    val id: String,
+    val displayName: String,
+    val soFile: File
+)
+
+object GameConfigManager {
+    private const val PREFS_NAME = "ggps4_game_configs"
+
+    fun loadConfig(context: Context, titleId: String): GameConfig {
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
+        return GameConfig(
+            runtimeMode = p.getString("${k}_runtimeMode", "GLIBC") ?: "GLIBC",
+            audioBackend = p.getString("${k}_audioBackend", "SDL") ?: "SDL",
+            isDevKit = p.getBoolean("${k}_isDevKit", false),
+            copyGPUBuffers = p.getBoolean("${k}_copyGPUBuffers", false),
+            readbacks = p.getBoolean("${k}_readbacks", false),
+            nullGpu = p.getBoolean("${k}_nullGpu", false),
+            logType = p.getString("${k}_logType", "sync") ?: "sync",
+            vblankDivider = p.getInt("${k}_vblankDivider", 1),
+            resLabel = p.getString("${k}_resLabel", RuntimeEngine.getSavedResolution(context).label) ?: "720p",
+            box64BigBlock = p.getInt("${k}_box64BigBlock", 0),
+            box64StrongMem = p.getInt("${k}_box64StrongMem", 2),
+            box64SafeFlags = p.getInt("${k}_box64SafeFlags", 2),
+            box64Forward = p.getInt("${k}_box64Forward", 128),
+            patch60Fps = p.getBoolean("${k}_patch60Fps", true),
+            patchSkipIntro = p.getBoolean("${k}_patchSkipIntro", false),
+            patchNoMotionBlur = p.getBoolean("${k}_patchNoMotionBlur", false)
+        )
+    }
+
+    fun saveConfig(context: Context, titleId: String, cfg: GameConfig) {
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
+        p.edit()
+            .putString("${k}_runtimeMode", cfg.runtimeMode)
+            .putString("${k}_audioBackend", cfg.audioBackend)
+            .putBoolean("${k}_isDevKit", cfg.isDevKit)
+            .putBoolean("${k}_copyGPUBuffers", cfg.copyGPUBuffers)
+            .putBoolean("${k}_readbacks", cfg.readbacks)
+            .putBoolean("${k}_nullGpu", cfg.nullGpu)
+            .putString("${k}_logType", cfg.logType)
+            .putInt("${k}_vblankDivider", cfg.vblankDivider)
+            .putString("${k}_resLabel", cfg.resLabel)
+            .putInt("${k}_box64BigBlock", cfg.box64BigBlock)
+            .putInt("${k}_box64StrongMem", cfg.box64StrongMem)
+            .putInt("${k}_box64SafeFlags", cfg.box64SafeFlags)
+            .putInt("${k}_box64Forward", cfg.box64Forward)
+            .putBoolean("${k}_patch60Fps", cfg.patch60Fps)
+            .putBoolean("${k}_patchSkipIntro", cfg.patchSkipIntro)
+            .putBoolean("${k}_patchNoMotionBlur", cfg.patchNoMotionBlur)
+            .apply()
+
+        val resOpt = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
+        if (resOpt != null) {
+            RuntimeEngine.saveResolution(context, resOpt)
+        }
+    }
+
+    fun applyAutoConfig(context: Context, titleId: String): GameConfig {
+        val preset = if (titleId.equals("CUSA01715", ignoreCase = true) || titleId.contains("01715")) {
+            GameConfig(
+                runtimeMode = "GLIBC",
+                audioBackend = "SDL",
+                isDevKit = false,
+                copyGPUBuffers = false,
+                readbacks = false,
+                nullGpu = false,
+                logType = "sync",
+                vblankDivider = 1,
+                resLabel = "720p",
+                box64BigBlock = 0,
+                box64StrongMem = 2,
+                box64SafeFlags = 2,
+                box64Forward = 128,
+                patch60Fps = true,
+                patchSkipIntro = false,
+                patchNoMotionBlur = true
+            )
+        } else {
+            GameConfig(
+                runtimeMode = "GLIBC",
+                audioBackend = "SDL",
+                isDevKit = false,
+                copyGPUBuffers = false,
+                readbacks = false,
+                nullGpu = false,
+                logType = "sync",
+                vblankDivider = 1,
+                resLabel = "720p",
+                box64BigBlock = 0,
+                box64StrongMem = 2,
+                box64SafeFlags = 2,
+                box64Forward = 128
+            )
+        }
+        saveConfig(context, titleId, preset)
+        return preset
+    }
+
+    fun applyConfigToShadPs4(context: Context, runtimeRoot: File, titleId: String) {
+        val cfg = loadConfig(context, titleId)
+        val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
+            ?: RuntimeEngine.getSavedResolution(context)
+
+        val targets = listOf(
+            File(runtimeRoot, ".config/shadPS4/config.toml"),
+            File(runtimeRoot, ".local/share/shadPS4/config.toml"),
+            File(runtimeRoot, "user/config.toml")
+        )
+        for (file in targets) {
+            try {
+                if (!file.exists()) continue
+                val lines = file.readLines()
+                if (lines.size < 25) {
+                    file.delete()
+                    continue
+                }
+                var txt = file.readText()
+                txt = replaceToml(txt, "screenWidth", res.width.toString())
+                txt = replaceToml(txt, "screenHeight", res.height.toString())
+                txt = replaceToml(txt, "vblankDivider", cfg.vblankDivider.toString())
+                txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
+                txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
+                txt = replaceToml(txt, "readbacks", cfg.readbacks.toString())
+                txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
+                txt = replaceToml(txt, "logType", "\"${cfg.logType}\"")
+                txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
+                file.writeText(txt)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun replaceToml(content: String, key: String, value: String): String {
+        val regex = Regex("""(?m)^(\s*)$key\s*=\s*.*$""")
+        return if (regex.containsMatchIn(content)) {
+            regex.replace(content, "$1$key = $value")
+        } else {
+            content
+        }
+    }
+
+    private fun getTurnipPoolDir(context: Context): File =
+        File(RuntimeEngine.getRuntimeDir(context), "turnip_pool").apply { mkdirs() }
+
+    private fun ensureBundledDriversExtracted(context: Context, pool: File) {
+        try {
+            val driverZips = context.assets.list("drivers")?.filter { it.endsWith(".zip") } ?: return
+            for (zipName in driverZips) {
+                val cleanName = zipName.removeSuffix(".zip")
+                val dir = File(pool, "bundled_$cleanName")
+                val hasSo = dir.listFiles()?.any { it.name.endsWith(".so") && it.length() > 1024 } == true
+                if (hasSo) continue
+                dir.mkdirs()
+                context.assets.open("drivers/$zipName").use { raw ->
+                    ZipInputStream(BufferedInputStream(raw)).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            if (!entry.isDirectory && (entry.name.endsWith(".so") || entry.name.endsWith(".json"))) {
+                                val out = File(dir, File(entry.name).name)
+                                FileOutputStream(out).use { fos -> zis.copyTo(fos, 65536) }
+                                if (entry.name.endsWith(".so")) out.setExecutable(true, false)
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                }
+                File(dir, "name.txt").writeText(cleanName)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun listTurnipDrivers(context: Context): List<TurnipDriverEntry> {
+        val list = mutableListOf<TurnipDriverEntry>()
+        val pool = getTurnipPoolDir(context)
+        ensureBundledDriversExtracted(context, pool)
+        pool.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }?.forEach { dir ->
+            val so = dir.listFiles()?.firstOrNull { it.name.endsWith(".so") && it.length() > 1024 }
+            if (so != null) {
+                val labelFile = File(dir, "name.txt")
+                val label = if (labelFile.exists()) labelFile.readText().trim() else dir.name
+                list.add(TurnipDriverEntry(dir.name, label, so))
+            }
+        }
+        val legacyDir = File(RuntimeEngine.getRuntimeDir(context), "turnip")
+        val legacySo = legacyDir.listFiles()?.firstOrNull { it.name.endsWith(".so") && it.length() > 1024 }
+        if (legacySo != null && list.none { it.soFile.name == legacySo.name && it.soFile.length() == legacySo.length() }) {
+            list.add(TurnipDriverEntry("legacy_turnip", "Turnip (${legacySo.name})", legacySo))
+        }
+        return list
+    }
+
+    fun getActiveTurnipId(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("active_turnip_id", "") ?: ""
+    }
+
+    fun setActiveTurnipDriver(context: Context, entry: TurnipDriverEntry) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("active_turnip_id", entry.id).apply()
+        RuntimeEngine.setDriverMode(context, "turnip")
+    }
+
+    fun getActiveTurnipFile(context: Context): File? {
+        val drivers = listTurnipDrivers(context)
+        if (drivers.isEmpty()) return null
+        val activeId = getActiveTurnipId(context)
+        return (drivers.find { it.id == activeId } ?: drivers.first()).soFile
+    }
+
+    fun importTurnipZipToPool(context: Context, input: InputStream, rawName: String): Result<TurnipDriverEntry> = runCatching {
+        val cleanName = rawName.removeSuffix(".zip").ifBlank { "Turnip_${System.currentTimeMillis()}" }
+        val id = "drv_${System.currentTimeMillis()}"
+        val dir = File(getTurnipPoolDir(context), id).apply { mkdirs() }
+        var extracted: File? = null
+        ZipInputStream(BufferedInputStream(input)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name.endsWith(".so")) {
+                    val out = File(dir, File(entry.name).name)
+                    FileOutputStream(out).use { fos -> zis.copyTo(fos) }
+                    out.setExecutable(true, false)
+                    extracted = out
+                    break
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        val soFile = extracted ?: run {
+            dir.deleteRecursively()
+            throw IllegalStateException("No .so Vulkan driver found in ZIP")
+        }
+        File(dir, "name.txt").writeText(cleanName)
+        TurnipDriverEntry(id, cleanName, soFile)
+    }
+}
