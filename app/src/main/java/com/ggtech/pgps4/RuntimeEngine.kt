@@ -287,15 +287,13 @@ object RuntimeEngine {
                             val addImm = (nxt shr 10) and 0xFFFL
                             val rn = (nxt shr 5) and 0x1FL
                             if (rn == rd && addImm == targetPageOff) {
-                                // Walk backward to preceding RET (0xd65f03c0) to locate function entry
+                                // Locate function prologue (sub sp, sp, #0x50 == 0xd10143ff) and patch to RET
                                 var back = off - 4
-                                val minBack = maxOf(0, off - 0x200)
+                                val minBack = maxOf(0, off - 0x100)
                                 while (back >= minBack) {
-                                    if (readU32(back) == 0xD65F03C0L) {
-                                        val entry = back + 4
-                                        if (readU32(entry) != 0xD65F03C0L) {
-                                            writeU32(entry, 0xD65F03C0L)
-                                        }
+                                    val w = readU32(back)
+                                    if (w == 0xD10143FFL || w == 0xD65F03C0L) {
+                                        writeU32(back, 0xD65F03C0L)
                                         patched++
                                         break
                                     }
