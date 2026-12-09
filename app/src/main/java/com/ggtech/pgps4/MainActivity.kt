@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (playingBinState.value != null) {
                 gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
-                gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
                 fexBridgeNoteState.value = GameBootManager.getFexBridgeNote()
                 mainHandler.postDelayed(this, 400L)
             }
@@ -221,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GameBootManager.bindContext(applicationContext)
         val prefs = getSharedPreferences("pgps4_prefs", Context.MODE_PRIVATE)
         prefs.getString("selected_tree_uri", null)?.let { saved ->
             try { selectedTreeUri = Uri.parse(saved) } catch (_: Exception) {}
@@ -444,14 +445,14 @@ class MainActivity : ComponentActivity() {
                     onSuccess = { info ->
                         gameSessionStatusState.value = info.bootSummary
                         fexBridgeNoteState.value = info.fexBridgeNote
-                        gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                        gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
                         mainHandler.removeCallbacks(sessionPollRunnable)
                         mainHandler.postDelayed(sessionPollRunnable, 350L)
                     },
                     onFailure = { err ->
                         gameSessionActive = false
                         gameSessionStatusState.value = "Boot Failed: ${err.message}"
-                        gameSessionLogState.value = NativeRuntimeBridge.getGameSessionLog()
+                        gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
                         Toast.makeText(this, "Boot failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
                 )

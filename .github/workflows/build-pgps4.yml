@@ -21,11 +21,42 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Generate CriticalNative Compile-Only Stub
+        run: |
+          mkdir -p /tmp/cn-stub/dalvik/annotation/optimization app/compile-libs
+          cat << 'STUBEOF' > /tmp/cn-stub/dalvik/annotation/optimization/CriticalNative.java
+          package dalvik.annotation.optimization;
+          import java.lang.annotation.ElementType;
+          import java.lang.annotation.Retention;
+          import java.lang.annotation.RetentionPolicy;
+          import java.lang.annotation.Target;
+          @Retention(RetentionPolicy.CLASS)
+          @Target(ElementType.METHOD)
+          public @interface CriticalNative {}
+          STUBEOF
+          javac /tmp/cn-stub/dalvik/annotation/optimization/CriticalNative.java
+          jar cf app/compile-libs/critical-native-stub.jar -C /tmp/cn-stub dalvik/annotation/optimization/CriticalNative.class
+
+      - name: Import Prebuilt Vortek, BachataXServer & Host Loader Libs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/ggps4_art app/src/main/jniLibs/arm64-v8a app/src/main/assets/vortek app/src/main/assets/drivers
+          RUN_ID=$(gh run list -R ggtechgaming1-crypto/GGPS4 --workflow=build-ggps4.yml --status=success -L 1 --json databaseId -q '.[0].databaseId' || true)
+          RUN_ID="${RUN_ID:-47526663330}"
+          echo "Downloading prebuilt native bridge from GGPS4 run $RUN_ID"
+          gh run download "$RUN_ID" -R ggtechgaming1-crypto/GGPS4 -n GGPS4-Debug-APK -D /tmp/ggps4_art
+          APK_FILE=$(find /tmp/ggps4_art -name "*.apk" | head -n 1)
+          unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" "lib/arm64-v8a/libwinlator.so" -d app/src/main/jniLibs/arm64-v8a/
+          unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
+          unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
+          ls -lh app/src/main/jniLibs/arm64-v8a/ app/src/main/assets/vortek/
+
       - name: Download Prebuilt FEXCore ARM64
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          RUN_ID=$(gh run list --workflow=build_fexcore_android.yml --status=success -L 1 --json databaseId -q '.[0].databaseId')
+          RUN_ID=$(gh run list --workflow=build_fexcore_android.yml --status=success -L 1 --json databaseId -q '.[0].databaseId' || true)
           if [ -n "$RUN_ID" ]; then
             mkdir -p app/src/main/cpp/third_party/fexcore
             gh run download "$RUN_ID" -n fexcore-android-arm64 -D app/src/main/cpp/third_party/fexcore

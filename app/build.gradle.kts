@@ -18,7 +18,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ggtech.pgps4"
-        minSdk = 29
+        minSdk = 31
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
@@ -36,6 +36,16 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    androidResources {
+        noCompress += listOf("zbin", "sha256", "so", "zip")
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     compileOptions {
@@ -62,4 +72,6 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.collection:collection:1.4.5")
+    compileOnly(fileTree(mapOf("dir" to "compile-libs", "include" to listOf("*.jar"))))
 }
