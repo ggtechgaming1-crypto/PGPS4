@@ -702,6 +702,50 @@ object RuntimeEngine {
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
                 activeProcess = proc
+
+                // Live-tail shad_log.txt while shadps4-arm64-fex runs
+                val logWatchTargets = listOf(
+                    File(runtimeRoot, "bin/user/log/shad_log.txt"),
+                    File(runtimeRoot, "user/log/shad_log.txt"),
+                    File(runtimeRoot, ".local/share/shadPS4/log/shad_log.txt")
+                )
+                logWatchTargets.forEach { if (it.exists()) it.delete() }
+
+                @Volatile var processAlive = true
+                val shadLogTailer = Thread {
+                    var activeFile: File? = null
+                    var offset = 0L
+                    while (processAlive) {
+                        try {
+                            if (activeFile == null || !activeFile!!.exists()) {
+                                activeFile = logWatchTargets.firstOrNull { it.exists() && it.length() > 0L }
+                            }
+                            val f = activeFile
+                            if (f != null && f.exists()) {
+                                val len = f.length()
+                                if (len < offset) offset = 0L
+                                if (len > offset) {
+                                    java.io.RandomAccessFile(f, "r").use { raf ->
+                                        raf.seek(offset)
+                                        val chunk = ByteArray((len - offset).toInt().coerceAtMost(32768))
+                                        val read = raf.read(chunk)
+                                        if (read > 0) {
+                                            offset += read
+                                            String(chunk, 0, read, Charsets.UTF_8)
+                                                .lines()
+                                                .filter { it.isNotBlank() }
+                                                .forEach { onLog("[shadPS4] $it") }
+                                        }
+                                    }
+                                }
+                            }
+                            Thread.sleep(300)
+                        } catch (_: InterruptedException) {
+                            break
+                        } catch (_: Exception) {}
+                    }
+                }.apply { isDaemon = true; start() }
+
                 proc.inputStream.bufferedReader().use { reader ->
                     var line = reader.readLine()
                     while (line != null) {
@@ -710,6 +754,8 @@ object RuntimeEngine {
                     }
                 }
                 val code = proc.waitFor()
+                processAlive = false
+                shadLogTailer.interrupt()
                 val logCandidates = listOf(
                     File(runtimeRoot, "bin/user/log/shad_log.txt"),
                     File(runtimeRoot, "user/log/shad_log.txt"),
