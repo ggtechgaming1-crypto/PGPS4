@@ -22,6 +22,9 @@ object RuntimeEngine {
     private var activeProcess: Process? = null
 
     @Volatile
+    private var shadLogTailerAlive: Boolean = false
+
+    @Volatile
     private var vortekServer: VortekRendererComponent? = null
     private var audioServer: BachataAudioServer? = null
 
@@ -711,11 +714,11 @@ object RuntimeEngine {
                 )
                 logWatchTargets.forEach { if (it.exists()) it.delete() }
 
-                @Volatile var processAlive = true
+                shadLogTailerAlive = true
                 val shadLogTailer = Thread {
                     var activeFile: File? = null
                     var offset = 0L
-                    while (processAlive) {
+                    while (shadLogTailerAlive) {
                         try {
                             if (activeFile == null || !activeFile!!.exists()) {
                                 activeFile = logWatchTargets.firstOrNull { it.exists() && it.length() > 0L }
@@ -754,7 +757,7 @@ object RuntimeEngine {
                     }
                 }
                 val code = proc.waitFor()
-                processAlive = false
+                shadLogTailerAlive = false
                 shadLogTailer.interrupt()
                 val logCandidates = listOf(
                     File(runtimeRoot, "bin/user/log/shad_log.txt"),
