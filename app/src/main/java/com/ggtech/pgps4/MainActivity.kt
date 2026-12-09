@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
         override fun run() {
             if (playingBinState.value != null) {
                 gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
-                gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
+                gameSessionLogState.value = GameBootManager.getBridgeLogText()
                 fexBridgeNoteState.value = GameBootManager.getFexBridgeNote()
                 mainHandler.postDelayed(this, 400L)
             }
@@ -423,13 +423,14 @@ class MainActivity : ComponentActivity() {
         stopVulkanRenderLoop()
         touchOverlayMask = 0
         gameSessionStatusState.value = "Loading FSELF & Linking Orbis HLE..."
-        gameSessionLogState.value = "[Boot] Preparing ${bin.sfoTitle ?: bin.name}..."
+        gameSessionLogState.value = GameBootManager.getBridgeLogText()
         fexBridgeNoteState.value = "FEX CPU Bridge: Checking..."
         setImmersiveGameplayMode(true)
         playingBinState.value = bin
     }
 
     private fun launchGameOnSurface(bin: Ps4BinaryInfo, surface: Surface) {
+        GameBootManager.bindContext(applicationContext)
         if (!surface.isValid) return
         gameSessionActive = true
         Thread {
@@ -445,14 +446,14 @@ class MainActivity : ComponentActivity() {
                     onSuccess = { info ->
                         gameSessionStatusState.value = info.bootSummary
                         fexBridgeNoteState.value = info.fexBridgeNote
-                        gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
+                        gameSessionLogState.value = GameBootManager.getBridgeLogText()
                         mainHandler.removeCallbacks(sessionPollRunnable)
                         mainHandler.postDelayed(sessionPollRunnable, 350L)
                     },
                     onFailure = { err ->
                         gameSessionActive = false
                         gameSessionStatusState.value = "Boot Failed: ${err.message}"
-                        gameSessionLogState.value = (GameBootManager.getBridgeLogText() + "\n" + NativeRuntimeBridge.getGameSessionLog()).trim()
+                        gameSessionLogState.value = GameBootManager.getBridgeLogText()
                         Toast.makeText(this, "Boot failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
                 )

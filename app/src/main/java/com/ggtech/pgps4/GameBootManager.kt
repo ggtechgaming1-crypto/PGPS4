@@ -8,6 +8,7 @@ import android.view.Surface
 import org.bachatas4.xserver.xserver.XKeycode
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 data class ActiveGameSessionInfo(
     val title: String,
@@ -34,6 +35,7 @@ object GameBootManager {
 
     private val bridgeLogs = CopyOnWriteArrayList<String>()
     private val framePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val renderedFrames = AtomicInteger(0)
 
     fun bindContext(context: Context) {
         appContext = context.applicationContext
@@ -41,12 +43,15 @@ object GameBootManager {
 
     private fun appendBridgeLog(line: String) {
         bridgeLogs.add(line)
-        while (bridgeLogs.size > 250) {
+        while (bridgeLogs.size > 300) {
             bridgeLogs.removeAt(0)
         }
     }
 
-    fun getBridgeLogText(): String = bridgeLogs.joinToString("\n")
+    fun getBridgeLogText(): String {
+        return if (bridgeLogs.isEmpty()) "[PGPS4] Waiting for Vortek + ARM64-FEX logs..."
+        else bridgeLogs.joinToString("\n")
+    }
 
     fun startSession(
         bin: Ps4BinaryInfo,
@@ -71,10 +76,7 @@ object GameBootManager {
         activeSurface = surface
         bridgeLogs.clear()
         lastPressedButtons = emptySet()
-
-        try {
-            NativeRuntimeBridge.startGameSession(ebootPath, sessionDir.absolutePath, surface)
-        } catch (_: Exception) {}
+        renderedFrames.set(0)
 
         val ps4Game = Ps4Game(
             titleId = safeId,
@@ -85,15 +87,17 @@ object GameBootManager {
         )
 
         fexOutputNote = "Vortek + ARM64 FEX: Booting $safeId..."
-        appendBridgeLog("[PGPS4] Starting Vortek + X11 + ARM64-FEX for $title ($safeId)")
+        appendBridgeLog("[PGPS4] Launching Vortek + X11 + shadps4-arm64-fex")
+        appendBridgeLog("[PGPS4] Game: $title ($safeId) -> $ebootPath")
 
         RuntimeEngine.launchGame(
             context = ctx,
             game = ps4Game,
             onLog = { line ->
                 appendBridgeLog(line)
-                if (line.contains("Vortek") || line.contains("Seccomp") || line.contains("Booting") || line.contains("exited")) {
-                    fexOutputNote = line.take(72)
+                if (line.contains("Vortek") || line.contains("Seccomp") || line.contains("Booting") ||
+                    line.contains("extract", true) || line.contains("exited") || line.contains("ERROR", true)) {
+                    fexOutputNote = line.take(76)
                 }
             },
             onFrameReady = { bmp ->
@@ -101,7 +105,7 @@ object GameBootManager {
             },
             onExit = { code ->
                 fexOutputNote = "shadPS4 exited (code=$code)"
-                appendBridgeLog("[PGPS4] Game process exited with code $code")
+                appendBridgeLog("[PGPS4] Process exited with code $code")
             }
         )
 
@@ -118,17 +122,30 @@ object GameBootManager {
     }
 
     private fun drawBitmapToSurface(bitmap: Bitmap) {
-        val surf = activeSurface ?: return
-        if (!surf.isValid || bitmap.isRecycled) return
         try {
+            val surf = activeSurface ?: return
+            if (!surf.isValid || bitmap.isRecycled) return
             val canvas = surf.lockCanvas(null) ?: return
             try {
                 val dst = Rect(0, 0, canvas.width, canvas.height)
                 canvas.drawBitmap(bitmap, null, dst, framePaint)
+                val count = renderedFrames.incrementAndGet()
+                if (count == 1) {
+                    appendBridgeLog("[PGPS4-DISPLAY] First Vortek frame drawn (${bitmap.width}x${bitmap.height} -> ${canvas.width}x${canvas.height})")
+                    fexOutputNote = "Vortek Display LIVE (${bitmap.width}x${bitmap.height})"
+                }
             } finally {
                 surf.unlockCanvasAndPost(canvas)
             }
-        } catch (_: Exception) {}
+        } catch (t: Throwable) {
+            if (renderedFrames.get() == 0) {
+                appendBridgeLog("[PGPS4-DISPLAY] Surface draw error: ${t.message}")
+            }
+        } finally {
+            try {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            } catch (_: Exception) {}
+        }
     }
 
     fun stopSession(): String {
@@ -136,11 +153,7 @@ object GameBootManager {
         lastPressedButtons = emptySet()
         RuntimeEngine.stopGame()
         fexOutputNote = "Vortek + ARM64 FEX: Stopped"
-        return try {
-            NativeRuntimeBridge.stopGameSession()
-        } catch (_: Exception) {
-            "Stopped"
-        }
+        return "Stopped"
     }
 
     fun getFexBridgeNote(): String = fexOutputNote
