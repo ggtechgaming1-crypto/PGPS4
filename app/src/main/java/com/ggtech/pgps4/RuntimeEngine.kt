@@ -222,6 +222,7 @@ object RuntimeEngine {
         }
         ensureRuntimeLinks(context, targetDir)
         patchHostSeccompSyscalls(targetDir)
+        patchHostIdentityChecks(targetDir)
         onProgress("Runtime ready.")
     }
 
@@ -233,6 +234,87 @@ object RuntimeEngine {
         val input = context.contentResolver.openInputStream(zipUri)
             ?: throw IllegalStateException("Cannot open selected runtime.zip")
         installRuntimeFromStream(context, input, onProgress).getOrThrow()
+    }
+
+
+    private fun patchHostIdentityChecks(runtimeRoot: File): String {
+        val target = File(runtimeRoot, "host/shadps4-arm64-fex")
+        if (!target.exists() || !target.isFile) return "IdentityPatch: missing"
+        return try {
+            val bytes = target.readBytes()
+            val needle = "host identity check failed".toByteArray(Charsets.US_ASCII)
+            var strOff = -1
+            outer@ for (i in 0..(bytes.size - needle.size)) {
+                for (j in needle.indices) {
+                    if (bytes[i + j] != needle[j]) continue@outer
+                }
+                strOff = i
+                break
+            }
+            if (strOff < 0) return "IdentityPatch: not-needed"
+
+            fun readU32(off: Int): Long {
+                return (bytes[off].toLong() and 0xFFL) or
+                    ((bytes[off + 1].toLong() and 0xFFL) shl 8) or
+                    ((bytes[off + 2].toLong() and 0xFFL) shl 16) or
+                    ((bytes[off + 3].toLong() and 0xFFL) shl 24)
+            }
+            fun writeU32(off: Int, value: Long) {
+                bytes[off] = (value and 0xFFL).toByte()
+                bytes[off + 1] = ((value shr 8) and 0xFFL).toByte()
+                bytes[off + 2] = ((value shr 16) and 0xFFL).toByte()
+                bytes[off + 3] = ((value shr 24) and 0xFFL).toByte()
+            }
+
+            val targetPage = strOff.toLong() and 0xFFFFFFFFFFFFF000L
+            val targetPageOff = strOff.toLong() and 0xFFFL
+            val scanLimit = minOf(bytes.size - 8, 0x2200000)
+            var patched = 0
+
+            var off = 0
+            while (off < scanLimit) {
+                val insn = readU32(off)
+                if ((insn and 0x9F000000L) == 0x90000000L) {
+                    val immlo = (insn shr 29) and 0x3L
+                    val immhi = (insn shr 5) and 0x7FFFFL
+                    var imm = (immhi shl 2) or immlo
+                    if ((imm and (1L shl 20)) != 0L) imm -= (1L shl 21)
+                    val page = (off.toLong() and 0xFFFFFFFFFFFFF000L) + (imm shl 12)
+                    if (page == targetPage) {
+                        val rd = insn and 0x1FL
+                        val nxt = readU32(off + 4)
+                        if ((nxt and 0xFFC00000L) == 0x91000000L) {
+                            val addImm = (nxt shr 10) and 0xFFFL
+                            val rn = (nxt shr 5) and 0x1FL
+                            if (rn == rd && addImm == targetPageOff) {
+                                // Walk backward to preceding RET (0xd65f03c0) to locate function entry
+                                var back = off - 4
+                                val minBack = maxOf(0, off - 0x200)
+                                while (back >= minBack) {
+                                    if (readU32(back) == 0xD65F03C0L) {
+                                        val entry = back + 4
+                                        if (readU32(entry) != 0xD65F03C0L) {
+                                            writeU32(entry, 0xD65F03C0L)
+                                        }
+                                        patched++
+                                        break
+                                    }
+                                    back -= 4
+                                }
+                            }
+                        }
+                    }
+                }
+                off += 4
+            }
+            if (patched > 0) {
+                target.writeBytes(bytes)
+                target.setExecutable(true, false)
+            }
+            "IdentityPatch: $patched"
+        } catch (e: Exception) {
+            "IdentityPatch: err(${e.message})"
+        }
     }
 
     private fun patchHostSeccompSyscalls(runtimeRoot: File): String {
@@ -440,7 +522,7 @@ object RuntimeEngine {
         ensureExternalRuntimeImported(context, onLog)
         val runtimeRoot = getRuntimeDir(context)
         ensureRuntimeLinks(context, runtimeRoot)
-        val patchSummary = patchHostSeccompSyscalls(runtimeRoot)
+        val patchSummary = patchHostSeccompSyscalls(runtimeRoot) + " | " + patchHostIdentityChecks(runtimeRoot)
         val vortekIcd = installBundledVortekClient(context, runtimeRoot)
         val shadCoreStatus = installBundledShadPs4(context, runtimeRoot)
         val installedTurnip = getInstalledTurnipDriver(context)

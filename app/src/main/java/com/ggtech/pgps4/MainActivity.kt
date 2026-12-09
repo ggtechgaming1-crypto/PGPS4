@@ -432,7 +432,10 @@ class MainActivity : ComponentActivity() {
     private fun launchGameOnSurface(bin: Ps4BinaryInfo, surface: Surface) {
         GameBootManager.bindContext(applicationContext)
         if (!surface.isValid) return
-        gameSessionActive = true
+        synchronized(this) {
+            if (gameSessionActive) return
+            gameSessionActive = true
+        }
         Thread {
             val rootDir = File(Environment.getExternalStorageDirectory(), "PGPS4")
             val res = GameBootManager.startSession(bin, rootDir, filesDir, surface)

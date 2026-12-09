@@ -37,7 +37,7 @@ jobs:
           javac /tmp/cn-stub/dalvik/annotation/optimization/CriticalNative.java
           jar cf app/compile-libs/critical-native-stub.jar -C /tmp/cn-stub dalvik/annotation/optimization/CriticalNative.class
 
-      - name: Import Prebuilt Vortek, BachataXServer & Host Loader Libs
+      - name: Import Prebuilt Vortek, Host Loader & Build Clean libwinlator.so
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -47,9 +47,46 @@ jobs:
           echo "Downloading prebuilt native bridge from GGPS4 run $RUN_ID"
           gh run download "$RUN_ID" -R ggtechgaming1-crypto/GGPS4 -n GGPS4-Debug-APK -D /tmp/ggps4_art
           APK_FILE=$(find /tmp/ggps4_art -name "*.apk" | head -n 1)
-          unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" "lib/arm64-v8a/libwinlator.so" -d app/src/main/jniLibs/arm64-v8a/
+          unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" -d app/src/main/jniLibs/arm64-v8a/
           unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
           unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
+
+          # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
+          git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
+          cp -r /tmp/bachata_x_cpp/cpp/xserver /tmp/winlator_src
+          {
+            echo "#ifndef WINLATOR_H"
+            echo "#define WINLATOR_H"
+            echo "#include <stddef.h>"
+            echo "#include <stdint.h>"
+            echo "#include <stdbool.h>"
+            echo "#include <stdlib.h>"
+            echo "#include <string.h>"
+            echo "#include <stdio.h>"
+            echo "#include <unistd.h>"
+            echo "#include <pthread.h>"
+            echo "#include <jni.h>"
+            for h in /tmp/winlator_src/include/*.h; do
+              b=$(basename "$h")
+              [ "$b" != "winlator.h" ] && echo "#include "$b""
+            done
+            echo "#define MEMFREE(p) do { if (p) { free(p); (p) = NULL; } } while (0)"
+            echo "#define CLOSEFD(fd) do { if ((fd) >= 0) { close(fd); (fd) = -1; } } while (0)"
+            echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4"'
+            echo '#define APP_FILES_DIR "/data/data/com.ggtech.pgps4/files"'
+            echo '#define APP_CACHE_DIR "/data/data/com.ggtech.pgps4/cache"'
+            echo '#define LIBVULKAN_PATH "/system/lib64/libvulkan.so"'
+            echo "#define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))"
+            echo "#endif"
+          } > /tmp/winlator_src/include/winlator.h
+          sed -i '1i #pragma once' /tmp/winlator_src/include/*.h
+          sed -i 's|Project(bachata_xserver)|project(winlator C)|g' /tmp/winlator_src/CMakeLists.txt
+          sed -i 's|bachata_xserver|winlator|g' /tmp/winlator_src/CMakeLists.txt
+
+          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          cmake -S /tmp/winlator_src -B /tmp/build-winlator -G Ninja             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake"             -DANDROID_ABI=arm64-v8a             -DANDROID_PLATFORM=android-31
+          cmake --build /tmp/build-winlator
+          cp -v /tmp/build-winlator/libwinlator.so app/src/main/jniLibs/arm64-v8a/libwinlator.so
           ls -lh app/src/main/jniLibs/arm64-v8a/ app/src/main/assets/vortek/
 
       - name: Download Prebuilt FEXCore ARM64
