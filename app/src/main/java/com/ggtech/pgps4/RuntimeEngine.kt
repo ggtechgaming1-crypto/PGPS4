@@ -266,7 +266,7 @@ object RuntimeEngine {
                 bytes[off + 3] = ((value shr 24) and 0xFFL).toByte()
             }
 
-            val targetPage = strOff.toLong() and 0xFFFFFFFFFFFFF000L
+            val targetPage = strOff.toLong() and -0x1000L
             val targetPageOff = strOff.toLong() and 0xFFFL
             val scanLimit = minOf(bytes.size - 8, 0x2200000)
             var patched = 0
@@ -279,7 +279,7 @@ object RuntimeEngine {
                     val immhi = (insn shr 5) and 0x7FFFFL
                     var imm = (immhi shl 2) or immlo
                     if ((imm and (1L shl 20)) != 0L) imm -= (1L shl 21)
-                    val page = (off.toLong() and 0xFFFFFFFFFFFFF000L) + (imm shl 12)
+                    val page = (off.toLong() and -0x1000L) + (imm shl 12)
                     if (page == targetPage) {
                         val rd = insn and 0x1FL
                         val nxt = readU32(off + 4)
