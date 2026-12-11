@@ -67,6 +67,7 @@ jobs:
             "lib/arm64-v8a/libfile_redirect_hook.so" \
             -d app/src/main/jniLibs/arm64-v8a/
           unzip -o -j "$BACHATA_APK" "assets/drivers/turnip-main-27.0-f2ccbe6-bionic.zip" -d app/src/main/assets/drivers/ || true
+          python3 -c 'import pathlib; p=pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_native_runtime.so"); b=p.read_bytes(); old=bytes.fromhex("ff4302d1fd7b06a9"); new=bytes.fromhex("20008052c0035fd6"); assert b.count(old)==1, f"match={b.count(old)}"; p.write_bytes(b.replace(old,new,1)); print("Patched HostIdentityAccepted -> return true")'
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
           git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
