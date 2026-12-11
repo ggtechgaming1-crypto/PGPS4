@@ -1,0 +1,138 @@
+package com.ggtech.pgps4
+
+import android.app.Service
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.view.Surface
+import com.bachatas4.android.runtime.device.AdrenoPerformanceBridge
+import com.bachatas4.android.runtime.process.NativeRuntimeBridge
+import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+class BionicRuntimeService : Service() {
+
+    companion object {
+        const val MSG_START = 1
+        const val MSG_STOP = 2
+        const val MSG_EXIT = 3
+        const val KEY_SURFACE = "surface"
+        const val KEY_LOG_FD = "log_fd"
+        const val KEY_ARGV = "argv"
+        const val KEY_ENVP = "envp"
+        const val KEY_WORKDIR = "work_dir"
+        const val KEY_EXIT_CODE = "exit_code"
+    }
+
+    private val running = AtomicBoolean(false)
+    @Volatile private var replyClient: Messenger? = null
+
+    private val incomingHandler = object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            when (msg.what) {
+                MSG_START -> {
+                    replyClient = msg.replyTo
+                    val data = msg.data
+                    data.classLoader = Surface::class.java.classLoader
+                    @Suppress("DEPRECATION")
+                    val surface = data.getParcelable<Surface>(KEY_SURFACE)
+                    @Suppress("DEPRECATION")
+                    val logPfd = data.getParcelable<ParcelFileDescriptor>(KEY_LOG_FD)
+                    val argv = data.getStringArray(KEY_ARGV) ?: emptyArray()
+                    val envp = data.getStringArray(KEY_ENVP) ?: emptyArray()
+                    val workDir = data.getString(KEY_WORKDIR) ?: filesDir.absolutePath
+                    startNative(surface, logPfd, argv, envp, workDir)
+                }
+                MSG_STOP -> {
+                    stopNativeAndExit()
+                }
+            }
+        }
+    }
+
+    private val messenger = Messenger(incomingHandler)
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun writeLine(pfd: ParcelFileDescriptor?, text: String) {
+        if (pfd == null) return
+        try {
+            FileOutputStream(pfd.fileDescriptor).write((text + "\n").toByteArray(Charsets.UTF_8))
+        } catch (_: Throwable) {}
+    }
+
+    private fun startNative(
+        surface: Surface?,
+        logPfd: ParcelFileDescriptor?,
+        argv: Array<String>,
+        envp: Array<String>,
+        workDir: String
+    ) {
+        if (!running.compareAndSet(false, true)) {
+            writeLine(logPfd, "[PGPS4-BIONIC] Already running in :native_runtime")
+            return
+        }
+        Thread({
+            var code = -1
+            try {
+                if (surface == null || !surface.isValid) {
+                    writeLine(logPfd, "[PGPS4-BIONIC] ERROR: Invalid Surface passed to :native_runtime")
+                    return@Thread
+                }
+                if (!NativeRuntimeBridge.isLoaded()) {
+                    writeLine(logPfd, "[PGPS4-BIONIC] ERROR: libbachata_native_runtime.so load failed: ${NativeRuntimeBridge.getLoadError()}")
+                    return@Thread
+                }
+                val turboMsg = AdrenoPerformanceBridge.enableTurboSafe()
+                writeLine(logPfd, "[PGPS4-BIONIC] :native_runtime PID=${Process.myPid()} | $turboMsg")
+                writeLine(logPfd, "[PGPS4-BIONIC] Launching Direct Android Bionic shadPS4 (Zero X11 / Zero Vortek)")
+                NativeRuntimeBridge.setExitListener { exitCode ->
+                    writeLine(logPfd, "[PGPS4-BIONIC] onNativeExit($exitCode)")
+                }
+                val fd = logPfd?.fd ?: -1
+                code = NativeRuntimeBridge.run(surface, false, argv, envp, workDir, fd)
+                writeLine(logPfd, "[PGPS4-BIONIC] NativeRuntimeBridge.run returned $code")
+            } catch (t: Throwable) {
+                writeLine(logPfd, "[PGPS4-BIONIC] EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                running.set(false)
+                try { logPfd?.close() } catch (_: Throwable) {}
+                try { surface?.release() } catch (_: Throwable) {}
+                notifyExit(code)
+            }
+        }, "PGPS4-BionicCore").start()
+    }
+
+    private fun notifyExit(code: Int) {
+        try {
+            val m = Message.obtain(null, MSG_EXIT)
+            m.data = Bundle().apply { putInt(KEY_EXIT_CODE, code) }
+            replyClient?.send(m)
+        } catch (_: Throwable) {}
+    }
+
+    private fun stopNativeAndExit() {
+        Thread({
+            try {
+                if (NativeRuntimeBridge.isLoaded()) {
+                    NativeRuntimeBridge.stop()
+                }
+            } catch (_: Throwable) {}
+            try { Thread.sleep(300L) } catch (_: Throwable) {}
+            Process.killProcess(Process.myPid())
+        }, "PGPS4-BionicStop").start()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (running.get()) {
+            stopNativeAndExit()
+        }
+    }
+}

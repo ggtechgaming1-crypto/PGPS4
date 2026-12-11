@@ -106,6 +106,133 @@ object GameBootManager {
             appVer = ""
         )
 
+        if (BionicRuntimeClient.isAvailable(ctx)) {
+            fexOutputNote = "Direct Bionic ARM64-FEX: Booting $safeId..."
+            resetSessionLogFile()
+            val runtimeRoot = File(ctx.filesDir, "runtime").apply { mkdirs() }
+            File(runtimeRoot, ".local/share/shadPS4/sys_modules").mkdirs()
+            File(runtimeRoot, ".config/shadPS4").mkdirs()
+            File(runtimeRoot, ".cache/shadPS4").mkdirs()
+            val tmpDir = File(runtimeRoot, "tmp").apply { mkdirs() }
+            val shaderCache = File(runtimeRoot, ".cache/mesa_shader_cache").apply { mkdirs() }
+
+            // Stage game sce_module/*.prx files
+            val gameSceMod = listOf(File(gameDir, "sce_module"), File(ebootFile.parentFile, "sce_module"))
+                .firstOrNull { it.isDirectory }
+            val sysTargets = listOf(
+                File(runtimeRoot, ".local/share/shadPS4/sys_modules"),
+                File(runtimeRoot, "user/sys_modules")
+            )
+            val staged = mutableListOf<String>()
+            if (gameSceMod != null) {
+                gameSceMod.listFiles { f -> f.isFile && f.name.endsWith(".prx", true) }?.forEach { prx ->
+                    sysTargets.forEach { dst ->
+                        try {
+                            dst.mkdirs()
+                            val outF = File(dst, prx.name)
+                            if (!outF.exists() || outF.length() != prx.length()) prx.copyTo(outF, true)
+                        } catch (_: Throwable) {}
+                    }
+                    staged.add(prx.name)
+                }
+            }
+            try { GameConfigManager.applyConfigToShadPs4(ctx, runtimeRoot, safeId) } catch (_: Throwable) {}
+
+            val drvMode = RuntimeEngine.getDriverMode(ctx)
+            val envList = mutableListOf(
+                "HOME=${runtimeRoot.absolutePath}",
+                "XDG_DATA_HOME=${File(runtimeRoot, ".local/share").absolutePath}",
+                "XDG_CONFIG_HOME=${File(runtimeRoot, ".config").absolutePath}",
+                "XDG_CACHE_HOME=${File(runtimeRoot, ".cache").absolutePath}",
+                "XDG_RUNTIME_DIR=${tmpDir.absolutePath}",
+                "TMPDIR=${tmpDir.absolutePath}",
+                "BACHATA_DISPLAY_REFRESH_MILLIHZ=60000",
+                "BACHATA_STAGING_STRICT_BUFFER_CACHE=1",
+                "BACHATA_STAGING_STRICT_SCRATCH=1",
+                "BACHATA_STAGING_STRICT_STREAM=1",
+                "BACHATA_STAGING_FHD_RING=1",
+                "BACHATA_JIT_CACHE=1",
+                "BACHATA_JIT_WARMUP=1",
+                "FEX_MULTIBLOCK=1",
+                "FEX_TSOENABLED=1",
+                "FEX_HALFBARRIERTSOENABLED=1",
+                "FEX_VECTORTSOENABLED=0",
+                "FEX_DYNAMICL1CACHE=1",
+                "FEX_MAXINST=5000",
+                "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
+                "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
+                "MESA_SHADER_CACHE_MAX_SIZE=2G"
+            )
+
+            // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*
+            var vkLabel = "System Adreno Vulkan (Direct Bionic)"
+            if (drvMode == "turnip") {
+                try {
+                    val bDir = File(ctx.filesDir, "bionic_turnip").apply { mkdirs() }
+                    var soFile = bDir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.firstOrNull()
+                    if (soFile == null) {
+                        ctx.assets.open("drivers/turnip-main-27.0-f2ccbe6-bionic.zip").use { raw ->
+                            java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw)).use { zis ->
+                                var ze = zis.nextEntry
+                                while (ze != null) {
+                                    if (!ze.isDirectory && ze.name.endsWith(".so")) {
+                                        val out = File(bDir, File(ze.name).name)
+                                        java.io.FileOutputStream(out).use { fos -> zis.copyTo(fos, 65536) }
+                                        soFile = out
+                                        break
+                                    }
+                                    ze = zis.nextEntry
+                                }
+                            }
+                        }
+                    }
+                    if (soFile != null) {
+                        envList.add("BACHATA_VULKAN_FRONTEND=bionic")
+                        envList.add("BACHATA_VULKAN_DRIVER_DIR=${bDir.absolutePath}")
+                        envList.add("BACHATA_VULKAN_DRIVER_NAME=${soFile!!.name}")
+                        envList.add("BACHATA_VULKAN_TMPDIR=${tmpDir.absolutePath}")
+                        vkLabel = "Turnip Bionic (${soFile!!.name})"
+                    }
+                } catch (t: Throwable) {
+                    appendBridgeLog("[PGPS4-BIONIC] Turnip Bionic fallback to System Vulkan: ${t.message}")
+                }
+            }
+
+            appendBridgeLog("[PGPS4-BIONIC] Engine: Bachata S4 0.2.7 Direct Android Bionic (:native_runtime)")
+            appendBridgeLog("[PGPS4-BIONIC] Vulkan: $vkLabel | LLE PRX: ${if (staged.isEmpty()) "none" else staged.joinToString(", ")}")
+            appendBridgeLog("[PGPS4-BIONIC] Game: $title ($safeId) -> $ebootPath")
+
+            val argv = arrayOf("shadps4", "--game", ebootFile.absolutePath)
+            BionicRuntimeClient.start(
+                context = ctx,
+                surface = surface,
+                argv = argv,
+                envp = envList.toTypedArray(),
+                workDir = runtimeRoot.absolutePath,
+                onLog = { line ->
+                    appendBridgeLog(line)
+                    if (line.contains("BIONIC") || line.contains("Vulkan") || line.contains("ERROR", true) || line.contains("exited")) {
+                        fexOutputNote = line.take(78)
+                    }
+                },
+                onExit = { code ->
+                    fexOutputNote = "Bionic shadPS4 exited (code=$code)"
+                    appendBridgeLog("[PGPS4-BIONIC] Process exited with code $code")
+                }
+            )
+
+            return Result.success(
+                ActiveGameSessionInfo(
+                    title = title,
+                    titleId = safeId,
+                    ebootPath = ebootPath,
+                    sessionDir = sessionDir.absolutePath,
+                    bootSummary = "Session:LIVE (Direct Bionic)",
+                    fexBridgeNote = fexOutputNote
+                )
+            )
+        }
+
         fexOutputNote = "Vortek + ARM64 FEX: Booting $safeId..."
         resetSessionLogFile()
         appendBridgeLog("[PGPS4] Launching Vortek + X11 + shadps4-arm64-fex")
@@ -172,6 +299,7 @@ object GameBootManager {
     fun stopSession(): String {
         activeSurface = null
         lastPressedButtons = emptySet()
+        BionicRuntimeClient.stop(appContext)
         RuntimeEngine.stopGame()
         fexOutputNote = "Vortek + ARM64 FEX: Stopped"
         return "Stopped"

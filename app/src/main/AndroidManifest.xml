@@ -28,6 +28,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+            <service
+            android:name=".BionicRuntimeService"
+            android:exported="false"
+            android:process=":native_runtime" />
     </application>
 
 </manifest>

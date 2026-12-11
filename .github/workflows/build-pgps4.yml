@@ -52,6 +52,22 @@ jobs:
           unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
           unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
 
+          # Import Bachata S4 v0.2.7 Direct Android Bionic shadPS4 runtime, hooks & Bionic Turnip
+          mkdir -p /tmp/bachata_v027
+          gh release download v0.2.7 -R JICA98/Bachata-S4 -p "bachatas4-*.apk" -D /tmp/bachata_v027
+          BACHATA_APK=$(find /tmp/bachata_v027 -name "*.apk" | head -n 1)
+          echo "Extracting Direct Bionic runtime from $BACHATA_APK"
+          unzip -o -j "$BACHATA_APK" \
+            "lib/arm64-v8a/libbachata_native_runtime.so" \
+            "lib/arm64-v8a/libc++_shared.so" \
+            "lib/arm64-v8a/libbachata_custom_vulkan.so" \
+            "lib/arm64-v8a/libgsl_alloc_hook.so" \
+            "lib/arm64-v8a/libhook_impl.so" \
+            "lib/arm64-v8a/libmain_hook.so" \
+            "lib/arm64-v8a/libfile_redirect_hook.so" \
+            -d app/src/main/jniLibs/arm64-v8a/
+          unzip -o -j "$BACHATA_APK" "assets/drivers/turnip-main-27.0-f2ccbe6-bionic.zip" -d app/src/main/assets/drivers/ || true
+
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
           git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
           cp -r /tmp/bachata_x_cpp/cpp/xserver /tmp/winlator_src
