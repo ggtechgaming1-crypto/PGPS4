@@ -48,6 +48,7 @@ jobs:
           gh run download "$RUN_ID" -R ggtechgaming1-crypto/GGPS4 -n GGPS4-Debug-APK -D /tmp/ggps4_art
           APK_FILE=$(find /tmp/ggps4_art -name "*.apk" | head -n 1)
           unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" -d app/src/main/jniLibs/arm64-v8a/
+          python3 -c 'import pathlib; p=pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_xserver.so"); b=p.read_bytes(); old=bytes.fromhex("03008012850f00940008f83700ffff34"); new=bytes.fromhex("03008012850f009420ffff3700ffff34"); assert b.count(old)==1, f"match={b.count(old)}"; p.write_bytes(b.replace(old,new,1)); print("Patched prebuilt libbachata_xserver.so EINTR retry (4 bytes)")'
           unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
           unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
           # Bundle open-source system fonts & SSL CA certificates into APK assets
@@ -89,13 +90,6 @@ jobs:
             echo "#endif"
           } > /tmp/winlator_src/include/winlator.h
           sed -i '1i #pragma once' /tmp/winlator_src/include/*.h
-          python3 -c 'import pathlib, re; hdr = "#include <sys/epoll.h>\n#include <errno.h>\nstatic inline int pgps4_epoll_wait_retry(int epfd, struct epoll_event *ev, int maxev, int to) { int r; do { r = epoll_wait(epfd, ev, maxev, to); } while (r < 0 && errno == EINTR); return r; }\n#define epoll_wait(a,b,c,d) pgps4_epoll_wait_retry((a),(b),(c),(d))\n"; [((pos := (list(re.finditer(r"(?m)^#include\s+[<\"][^>\"]+[>\"].*$", t))[-1].end() if re.search(r"(?m)^#include\s+", t) else 0)), p.write_text(t[:pos] + "\n" + hdr + t[pos:]), print("EINTR-patched:", p)) for p in pathlib.Path("/tmp/winlator_src").rglob("*.c") for t in [p.read_text()] if "epoll_wait" in t and "pgps4_epoll_wait_retry" not in t]'
-          NDK_DIR=$(find "$ANDROID_HOME/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
-          cp -r /tmp/winlator_src /tmp/bachata_xserver_src
-          sed -i 's|Project(bachata_xserver)|project(bachata_xserver C)|g' /tmp/bachata_xserver_src/CMakeLists.txt
-          cmake -S /tmp/bachata_xserver_src -B /tmp/build-bachata-xserver -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31
-          cmake --build /tmp/build-bachata-xserver
-          find /tmp/build-bachata-xserver -name "libbachata_xserver.so" -exec cp -v {} app/src/main/jniLibs/arm64-v8a/libbachata_xserver.so \;
           sed -i 's|Project(bachata_xserver)|project(winlator C)|g' /tmp/winlator_src/CMakeLists.txt
           sed -i 's|bachata_xserver|winlator|g' /tmp/winlator_src/CMakeLists.txt
 
