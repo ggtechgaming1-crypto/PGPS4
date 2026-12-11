@@ -102,6 +102,7 @@ public class XConnectorEpoll {
 
     @Keep
     private void killAllConnections() {
+        logDebug("[X11-SRV] killAllConnections count=" + connectedClients.size());
         while (!connectedClients.isEmpty()) killConnection(connectedClients.remove(0));
     }
 
