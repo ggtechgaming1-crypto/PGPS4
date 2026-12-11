@@ -64,6 +64,7 @@ class EmbeddedX11Server(
                 conn.setInitialInputBufferCapacity(262144)
                 conn.setInitialOutputBufferCapacity(262144)
                 conn.setMultithreadedClients(false)
+                XConnectorEpoll.debugLogger = XConnectorEpoll.DebugLogger { onLog(it) }
                 conn.start()
 
                 val tcpPort = 6000 + displayNum
@@ -129,6 +130,7 @@ class EmbeddedX11Server(
             }
 
             pipeStream(localClient.inputStream, tcpClient.getOutputStream())
+            if (running) onLog("[GGPS4-X11] Local->TCP stream closed while running")
             try { tcpClient.shutdownOutput() } catch (_: Throwable) {}
             try { t1.join(500) } catch (_: Throwable) {}
         } catch (t: Throwable) {

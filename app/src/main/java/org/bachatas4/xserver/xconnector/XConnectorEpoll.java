@@ -10,6 +10,12 @@ import java.util.List;
 import dalvik.annotation.optimization.CriticalNative;
 
 public class XConnectorEpoll {
+    public interface DebugLogger { void log(String msg); }
+    public static volatile DebugLogger debugLogger = null;
+    public static void logDebug(String msg) {
+        DebugLogger l = debugLogger;
+        if (l != null) l.log(msg);
+    }
     private final ConnectionHandler connectionHandler;
     private final RequestHandler requestHandler;
     private final ArrayList<ConnectedClient> connectedClients = new ArrayList<>();
@@ -79,16 +85,16 @@ public class XConnectorEpoll {
                     while (requestHandler.handleRequest(client)) activePosition = inputStream.getActivePosition();
                     inputStream.setActivePosition(activePosition);
                 }
-                else killConnection(client);
+                else { logDebug("[X11-SRV] Client EOF/read<=0, closing connection"); killConnection(client); }
             }
             else requestHandler.handleRequest(client);
         }
         catch (IOException e) {
+            logDebug("[X11-SRV] IOException: " + e.getMessage());
             killConnection(client);
         }
         catch (RuntimeException e) {
-            // Called from native pollThread via CallVoidMethod. An uncaught Java
-            // exception leaves a pending exception and CheckJNI aborts the process.
+            logDebug("[X11-SRV] RuntimeException: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             killConnection(client);
         }
     }

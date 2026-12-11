@@ -162,6 +162,10 @@ public class XClientRequestHandler implements RequestHandler {
             if (opcode < 0) {
                 Extension extension = client.xServer.getExtension(opcode);
                 if (extension != null) extension.handleRequest(client, inputStream, outputStream);
+                else {
+                    org.bachatas4.xserver.xconnector.XConnectorEpoll.logDebug("[X11-SRV] Skipping unknown extension opcode=" + (opcode & 0xFF));
+                    client.skipRequest();
+                }
             }
             else {
                 switch (opcode) {
@@ -426,7 +430,9 @@ public class XClientRequestHandler implements RequestHandler {
                         client.skipRequest();
                         break;
                     default:
-                        throw new UnsupportedOperationException("Unsupported opcode "+opcode+".");
+                        org.bachatas4.xserver.xconnector.XConnectorEpoll.logDebug("[X11-SRV] Skipping unsupported opcode=" + (opcode & 0xFF));
+                        client.skipRequest();
+                        break;
                 }
             }
         }

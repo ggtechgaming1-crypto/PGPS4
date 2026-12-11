@@ -194,7 +194,8 @@ class VortekRendererComponent(
                             input.readFully(skip)
                         }
                         if (contextPtr != 0L) {
-                            try { destroyVkContext(contextPtr) } catch (_: Exception) {}
+                            try { destroyVkContext(contextPtr) } catch (e: Exception) {
+            if (running) onLog("[Vortek] Client loop ended: ${e.javaClass.simpleName}: ${e.message}")}
                             contextPtr = 0L
                         }
                         val opts = VortekOptions().apply { maxDeviceMemory = maxDeviceMemoryMb.coerceIn(1024, 16384).toShort() }
