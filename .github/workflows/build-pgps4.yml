@@ -50,6 +50,15 @@ jobs:
           unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" -d app/src/main/jniLibs/arm64-v8a/
           unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
           unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
+          # Bundle open-source system fonts & SSL CA certificates into APK assets
+          mkdir -p app/src/main/assets/fonts app/src/main/assets/certs
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation ca-certificates
+          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf app/src/main/assets/fonts/ || true
+          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf app/src/main/assets/fonts/ || true
+          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf app/src/main/assets/fonts/ || true
+          cp -v /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf app/src/main/assets/fonts/ || true
+          cp -v /etc/ssl/certs/ca-certificates.crt app/src/main/assets/certs/ca-certificates.crt
+          ls -lh app/src/main/assets/fonts/ app/src/main/assets/certs/
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
           git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
