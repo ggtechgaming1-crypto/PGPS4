@@ -52,6 +52,7 @@ public class XConnectorEpoll {
     @Keep
     private void handleConnectionShutdown(Object tag) {
         ConnectedClient client = (ConnectedClient)tag;
+        logDebug("[X11-SRV] handleConnectionShutdown fd=" + client.fd);
         connectionHandler.handleConnectionShutdown(client);
         client.destroy();
 
