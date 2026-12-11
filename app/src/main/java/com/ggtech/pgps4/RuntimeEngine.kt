@@ -832,6 +832,7 @@ CopyGPUCmdBuffers = false
         shadps4Bin.setExecutable(true, false)
 
         val res = getSavedResolution(context)
+        ensurePs4UserDirectories(runtimeRoot)
         applyResolutionToShadPs4Config(runtimeRoot, res.width, res.height)
         onLog("[GGPS4] Target Resolution: ${res.label} (${res.width}x${res.height})")
         val x11Server = EmbeddedX11Server(res.width, res.height, onLog)
@@ -921,6 +922,22 @@ CopyGPUCmdBuffers = false
                 env["SSL_CERT_FILE"] = File(runtimeRoot, "etc/ssl/certs/ca-certificates.crt").absolutePath
                 val runtimeBinPath = File(runtimeRoot, "bin").absolutePath
                 env["PATH"] = "$runtimeBinPath:${System.getenv("PATH") ?: "/system/bin"}"
+                // Bachata S4 GPU async staging sync + FEXCore JIT optimizations
+                env["BACHATA_STAGING_STRICT_BUFFER_CACHE"] = "1"
+                env["BACHATA_STAGING_STRICT_SCRATCH"] = "1"
+                env["BACHATA_STAGING_STRICT_STREAM"] = "1"
+                env["BACHATA_STAGING_FHD_RING"] = "1"
+                env["BACHATA_JIT_CACHE"] = "1"
+                env["BACHATA_JIT_WARMUP"] = "1"
+                env["FEX_MULTIBLOCK"] = "1"
+                env["FEX_TSOENABLED"] = "1"
+                env["FEX_HALFBARRIERTSOENABLED"] = "1"
+                env["FEX_VECTORTSOENABLED"] = "0"
+                env["FEX_DYNAMICL1CACHE"] = "1"
+                env["FEX_MAXINST"] = "5000"
+                env["MESA_SHADER_CACHE_DIR"] = File(runtimeRoot, ".cache/mesa_shader_cache").apply { mkdirs() }.absolutePath
+                env["MESA_SHADER_CACHE_MAX_SIZE"] = "2G"
+                onLog("[PGPS4-OPT] Bachata GPU Staging Sync + FEX JIT Cache enabled")
                 val gameCfg = GameConfigManager.loadConfig(context, game.titleId)
                 GameConfigManager.applyConfigToShadPs4(context, runtimeRoot, game.titleId)
                 env["DISPLAY"] = x11Display
