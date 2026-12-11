@@ -33,7 +33,20 @@ object GameBootManager {
     @Volatile
     private var lastPressedButtons: Set<String> = emptySet()
 
-    private val bridgeLogs = CopyOnWriteArrayList<String>()
+    private val logLock = Any()
+    private val bridgeLogs = java.util.ArrayDeque<String>(320)
+    @Volatile private var sessionLogOut: java.io.FileOutputStream? = null
+
+    private fun resetSessionLogFile() {
+        try { sessionLogOut?.close() } catch (_: Throwable) {}
+        sessionLogOut = try {
+            val dir = java.io.File("/storage/emulated/0/PGPS4")
+            dir.mkdirs()
+            java.io.FileOutputStream(java.io.File(dir, "last_session.log"), false)
+        } catch (_: Throwable) {
+            null
+        }
+    }
     private val framePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val renderedFrames = AtomicInteger(0)
 
@@ -42,15 +55,22 @@ object GameBootManager {
     }
 
     private fun appendBridgeLog(line: String) {
-        bridgeLogs.add(line)
-        while (bridgeLogs.size > 300) {
-            bridgeLogs.removeAt(0)
+        synchronized(logLock) {
+            bridgeLogs.addLast(line)
+            while (bridgeLogs.size > 300) {
+                bridgeLogs.removeFirst()
+            }
+            try {
+                sessionLogOut?.write((line + "\n").toByteArray(Charsets.UTF_8))
+            } catch (_: Throwable) {}
         }
     }
 
     fun getBridgeLogText(): String {
-        return if (bridgeLogs.isEmpty()) "[PGPS4] Waiting for Vortek + ARM64-FEX logs..."
-        else bridgeLogs.joinToString("\n")
+        synchronized(logLock) {
+            return if (bridgeLogs.isEmpty()) "[PGPS4] Waiting for Vortek + ARM64-FEX logs..."
+            else bridgeLogs.joinToString("\n")
+        }
     }
 
     fun startSession(
@@ -74,7 +94,7 @@ object GameBootManager {
 
         val sessionDir = File(pgps4Root, "sessions/$safeId").apply { mkdirs() }
         activeSurface = surface
-        bridgeLogs.clear()
+        synchronized(logLock) { bridgeLogs.clear() }
         lastPressedButtons = emptySet()
         renderedFrames.set(0)
 
@@ -87,6 +107,7 @@ object GameBootManager {
         )
 
         fexOutputNote = "Vortek + ARM64 FEX: Booting $safeId..."
+        resetSessionLogFile()
         appendBridgeLog("[PGPS4] Launching Vortek + X11 + shadps4-arm64-fex")
         appendBridgeLog("[PGPS4] Game: $title ($safeId) -> $ebootPath")
 

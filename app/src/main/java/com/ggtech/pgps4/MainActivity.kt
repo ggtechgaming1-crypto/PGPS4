@@ -221,6 +221,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prevCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val dir = java.io.File("/storage/emulated/0/PGPS4").apply { mkdirs() }
+                java.io.File(dir, "last_crash.txt").writeText(
+                    "Thread: ${thread.name}\n" + android.util.Log.getStackTraceString(throwable)
+                )
+            } catch (_: Throwable) {}
+            prevCrashHandler?.uncaughtException(thread, throwable)
+        }
         GameBootManager.bindContext(applicationContext)
         val prefs = getSharedPreferences("pgps4_prefs", Context.MODE_PRIVATE)
         prefs.getString("selected_tree_uri", null)?.let { saved ->
