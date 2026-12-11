@@ -152,8 +152,6 @@ object GameConfigManager {
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "readbacks", cfg.readbacks.toString())
-                txt = replaceToml(txt, "readbacksMode", if (cfg.readbacks) "2" else "0")
-                txt = replaceToml(txt, "logSync", "false")
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
                 txt = replaceToml(txt, "logType", "\"${cfg.logType}\"")
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")

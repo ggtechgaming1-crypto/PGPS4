@@ -118,23 +118,19 @@ class EmbeddedX11Server(
         activeClosables.add(localClient)
         try {
             tcpClient.tcpNoDelay = true
-            tcpClient.keepAlive = true
-            try { tcpClient.receiveBufferSize = 262144; tcpClient.sendBufferSize = 262144 } catch (_: Throwable) {}
             localClient.connect(LocalSocketAddress(abstractPath, LocalSocketAddress.Namespace.ABSTRACT))
-            try { localClient.receiveBufferSize = 262144; localClient.sendBufferSize = 262144 } catch (_: Throwable) {}
             onLog("[GGPS4-X11] Client connected via inbuilt TCP 127.0.0.1:$tcpPort")
 
             val t1 = Thread({
-                val r1 = pipeStream(tcpClient.getInputStream(), localClient.outputStream)
-                if (running) onLog("[GGPS4-X11] T2U closed while running: $r1")
+                pipeStream(tcpClient.getInputStream(), localClient.outputStream)
                 try { localClient.shutdownOutput() } catch (_: Throwable) {}
             }, "GGPS4-X11-T2U").apply {
                 isDaemon = true
                 start()
             }
 
-            val r2 = pipeStream(localClient.inputStream, tcpClient.getOutputStream())
-            if (running) onLog("[GGPS4-X11] Local->TCP closed while running: $r2")
+            pipeStream(localClient.inputStream, tcpClient.getOutputStream())
+            if (running) onLog("[GGPS4-X11] Local->TCP stream closed while running")
             try { tcpClient.shutdownOutput() } catch (_: Throwable) {}
             try { t1.join(500) } catch (_: Throwable) {}
         } catch (t: Throwable) {
@@ -149,18 +145,16 @@ class EmbeddedX11Server(
         }
     }
 
-    private fun pipeStream(input: InputStream, output: OutputStream): String {
-        val buf = ByteArray(65536)
-        return try {
+    private fun pipeStream(input: InputStream, output: OutputStream) {
+        val buf = ByteArray(32768)
+        try {
             while (running) {
                 val n = input.read(buf)
-                if (n <= 0) return "EOF(n=$n)"
+                if (n <= 0) break
                 output.write(buf, 0, n)
                 output.flush()
             }
-            "stopped"
-        } catch (t: Throwable) {
-            "${t.javaClass.simpleName}: ${t.message}"
+        } catch (_: Throwable) {
         }
     }
 

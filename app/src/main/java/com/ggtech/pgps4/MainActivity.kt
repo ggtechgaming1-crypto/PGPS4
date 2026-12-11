@@ -137,72 +137,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    val inbuiltRefreshTick = mutableStateOf(0)
-
-    private val turnipPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            Thread {
-                val rawName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
-                } ?: "Custom_Turnip.zip"
-                val res = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        GameConfigManager.importTurnipZipToPool(applicationContext, input, rawName)
-                    } ?: Result.failure(IllegalStateException("Cannot open Turnip ZIP"))
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-                runOnUiThread {
-                    res.fold(
-                        onSuccess = { entry ->
-                            GameConfigManager.setActiveTurnipDriver(applicationContext, entry)
-                            inbuiltRefreshTick.value++
-                            Toast.makeText(this, "Turnip active: ${entry.displayName}", Toast.LENGTH_LONG).show()
-                        },
-                        onFailure = { err ->
-                            Toast.makeText(this, "Turnip import failed: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
-                    )
-                }
-            }.start()
-        }
-    }
-
-    private val runtimeZipPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            Toast.makeText(this, "Extracting runtime.zip...", Toast.LENGTH_SHORT).show()
-            Thread {
-                val res = try {
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        RuntimeEngine.installRuntimeFromStream(applicationContext, input) {}
-                    } ?: Result.failure(IllegalStateException("Cannot open runtime.zip"))
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-                runOnUiThread {
-                    inbuiltRefreshTick.value++
-                    res.fold(
-                        onSuccess = { Toast.makeText(this, "Runtime imported successfully", Toast.LENGTH_LONG).show() },
-                        onFailure = { err -> Toast.makeText(this, "Runtime import failed: ${err.message}", Toast.LENGTH_LONG).show() }
-                    )
-                }
-            }.start()
-        }
-    }
-
-    fun launchTurnipDriverPicker() {
-        turnipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-    }
-
-    fun launchRuntimeZipPicker() {
-        runtimeZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-    }
-
-    fun launchSprxModulePicker() {
-        sprxPickerLauncher.launch(arrayOf("*/*"))
-    }
-
     private val sprxPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null && hasStoragePermission()) {
             Thread {
@@ -1317,10 +1251,7 @@ private fun Pgps4HomeScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineSmall)
-            val headerCtx = androidx.compose.ui.platform.LocalContext.current
-            val headerTick = (headerCtx as? MainActivity)?.inbuiltRefreshTick?.value ?: 0
-            val inbuiltSummary = remember(headerTick, vfsState) { RuntimeEngine.getInbuiltStatusSummary(headerCtx) }
-            Text(text = inbuiltSummary, style = MaterialTheme.typography.bodySmall)
+            Text(text = runtimeState?.statusLine() ?: "Checking runtime...", style = MaterialTheme.typography.bodySmall)
             Text(text = vfsState?.summaryLine() ?: "VFS:Pending", style = MaterialTheme.typography.bodySmall)
 
             Row(
@@ -1403,62 +1334,6 @@ private fun Pgps4HomeScreen(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val gpuCtx = androidx.compose.ui.platform.LocalContext.current
-                        val mainAct = gpuCtx as? MainActivity
-                        val gpuTick = mainAct?.inbuiltRefreshTick?.value ?: 0
-                        val currentDrvMode = remember(gpuTick) { RuntimeEngine.getDriverMode(gpuCtx) }
-                        val turnipList = remember(gpuTick) { GameConfigManager.listTurnipDrivers(gpuCtx) }
-                        val activeTurnipId = remember(gpuTick) { GameConfigManager.getActiveTurnipId(gpuCtx) }
-                        val currentRes = remember(gpuTick) { RuntimeEngine.getSavedResolution(gpuCtx) }
-                        val currentVram = remember(gpuTick) { RuntimeEngine.getVortekMemoryMb(gpuCtx) }
-                        val checklist = remember(gpuTick, vfsState) { RuntimeEngine.getInbuiltChecklist(gpuCtx) }
-
-                        Text(text = "Inbuilt PS4 Core, Drivers & Assets", style = MaterialTheme.typography.titleMedium)
-                        checklist.forEach { item ->
-                            Text(text = item, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = {
-                                RuntimeEngine.setDriverMode(gpuCtx, "system")
-                                mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                            }) { Text(if (currentDrvMode == "system") "[✓] System Adreno" else "System Adreno") }
-                            Button(onClick = {
-                                RuntimeEngine.setDriverMode(gpuCtx, "turnip")
-                                mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                            }) { Text(if (currentDrvMode == "turnip") "[✓] Turnip Mode" else "Turnip Mode") }
-                            Button(onClick = { mainAct?.launchTurnipDriverPicker() }) { Text("Import Turnip ZIP") }
-                        }
-                        if (turnipList.isNotEmpty()) {
-                            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                turnipList.forEach { drv ->
-                                    val selected = currentDrvMode == "turnip" && (activeTurnipId == drv.id || (activeTurnipId.isBlank() && drv == turnipList.first()))
-                                    Button(onClick = {
-                                        GameConfigManager.setActiveTurnipDriver(gpuCtx, drv)
-                                        mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                                    }) { Text(if (selected) "[✓] ${drv.displayName}" else drv.displayName) }
-                                }
-                            }
-                        }
-                        Text(text = "Resolution (${currentRes.label}) & Vortek VRAM (${currentVram}MB)", style = MaterialTheme.typography.titleSmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            RuntimeEngine.resolutionOptions.forEach { opt ->
-                                Button(onClick = {
-                                    RuntimeEngine.saveResolution(gpuCtx, opt)
-                                    mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                                }) { Text(if (currentRes.label == opt.label) "[✓] ${opt.label}" else opt.label) }
-                            }
-                        }
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(4096, 6144, 8192).forEach { mb ->
-                                Button(onClick = {
-                                    RuntimeEngine.setVortekMemoryMb(gpuCtx, mb)
-                                    mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                                }) { Text(if (currentVram == mb) "[✓] ${mb / 1024}GB VRAM" else "${mb / 1024}GB VRAM") }
-                            }
-                            Button(onClick = { mainAct?.launchRuntimeZipPicker() }) { Text("Import Runtime") }
-                            Button(onClick = { mainAct?.launchSprxModulePicker() }) { Text("Import SPRX") }
-                        }
-
                         Text(text = "Live Vulkan Surface (RenderPass + GraphicsPipeline)", style = MaterialTheme.typography.titleMedium)
                         AndroidView(
                             modifier = Modifier.fillMaxWidth().height(120.dp),

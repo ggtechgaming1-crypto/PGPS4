@@ -48,18 +48,9 @@ jobs:
           gh run download "$RUN_ID" -R ggtechgaming1-crypto/GGPS4 -n GGPS4-Debug-APK -D /tmp/ggps4_art
           APK_FILE=$(find /tmp/ggps4_art -name "*.apk" | head -n 1)
           unzip -j "$APK_FILE" "lib/arm64-v8a/libbachata_*.so" "lib/arm64-v8a/libvortekrenderer.so" "lib/arm64-v8a/libadrenotools.so" -d app/src/main/jniLibs/arm64-v8a/
-          python3 -c 'import pathlib; p=pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_xserver.so"); b=p.read_bytes(); old=bytes.fromhex("03008012850f00940008f83700ffff34"); new=bytes.fromhex("03008012850f009420ffff3700ffff34"); assert b.count(old)==1, f"match={b.count(old)}"; p.write_bytes(b.replace(old,new,1)); print("Patched prebuilt libbachata_xserver.so EINTR retry (4 bytes)")'
+          python3 -c 'import pathlib; p=pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_xserver.so"); b=p.read_bytes(); old=bytes.fromhex("03008012850f00940008f83700ffff34"); new=bytes.fromhex("03008012850f009420ffff3700ffff34"); assert b.count(old)==1, f"match={b.count(old)}"; p.write_bytes(b.replace(old,new,1)); print("Patched libbachata_xserver.so EINTR retry")'
           unzip -j "$APK_FILE" "assets/vortek/libvulkan_vortek.so" -d app/src/main/assets/vortek/
           unzip -j "$APK_FILE" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
-          # Bundle open-source system fonts & SSL CA certificates into APK assets
-          mkdir -p app/src/main/assets/fonts app/src/main/assets/certs
-          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core fonts-liberation ca-certificates
-          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf app/src/main/assets/fonts/ || true
-          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf app/src/main/assets/fonts/ || true
-          cp -v /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf app/src/main/assets/fonts/ || true
-          cp -v /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf app/src/main/assets/fonts/ || true
-          cp -v /etc/ssl/certs/ca-certificates.crt app/src/main/assets/certs/ca-certificates.crt
-          ls -lh app/src/main/assets/fonts/ app/src/main/assets/certs/
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
           git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
