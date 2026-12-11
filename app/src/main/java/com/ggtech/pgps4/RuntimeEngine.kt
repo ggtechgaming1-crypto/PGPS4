@@ -269,11 +269,34 @@ object RuntimeEngine {
                 bytes[off + 3] = ((value shr 24) and 0xFFL).toByte()
             }
 
+            var patched = 0
+            var alreadyPatched = 0
+            val seen = HashSet<Int>()
+
+            fun tryPatchPrologue(p: Int): Boolean {
+                if (p < 0 || p + 16 > bytes.size || p in seen) return false
+                if (readU32(p + 4) != 0xA9037BFDL ||
+                    readU32(p + 8) != 0xF90023F3L ||
+                    readU32(p + 12) != 0x9100C3FDL
+                ) return false
+                val first = readU32(p)
+                if (first == 0xD10143FFL) {
+                    writeU32(p, 0xD65F03C0L)
+                    seen.add(p)
+                    patched++
+                    return true
+                }
+                if (first == 0xD65F03C0L) {
+                    seen.add(p)
+                    alreadyPatched++
+                    return true
+                }
+                return false
+            }
+
             val targetPage = strOff.toLong() and -0x1000L
             val targetPageOff = strOff.toLong() and 0xFFFL
             val scanLimit = minOf(bytes.size - 8, 0x2200000)
-            var patched = 0
-
             var off = 0
             while (off < scanLimit) {
                 val insn = readU32(off)
@@ -290,16 +313,10 @@ object RuntimeEngine {
                             val addImm = (nxt shr 10) and 0xFFFL
                             val rn = (nxt shr 5) and 0x1FL
                             if (rn == rd && addImm == targetPageOff) {
-                                // Locate function prologue (sub sp, sp, #0x50 == 0xd10143ff) and patch to RET
                                 var back = off - 4
                                 val minBack = maxOf(0, off - 0x100)
                                 while (back >= minBack) {
-                                    val w = readU32(back)
-                                    if (w == 0xD10143FFL || w == 0xD65F03C0L) {
-                                        writeU32(back, 0xD65F03C0L)
-                                        patched++
-                                        break
-                                    }
+                                    if (tryPatchPrologue(back)) break
                                     back -= 4
                                 }
                             }
@@ -308,11 +325,21 @@ object RuntimeEngine {
                 }
                 off += 4
             }
+
+            // Direct signature-verified prologue pass (fixes already-touched binary without clearing data)
+            val knownPrologues = intArrayOf(
+                0x713304, 0x716074, 0x717d78, 0x719a7c, 0x71b780,
+                0x71d484, 0x71f188, 0x720e8c, 0x722b90, 0x724894, 0x15fa5bc
+            )
+            for (p in knownPrologues) {
+                tryPatchPrologue(p)
+            }
+
             if (patched > 0) {
                 target.writeBytes(bytes)
                 target.setExecutable(true, false)
             }
-            "IdentityPatch: $patched"
+            "IdentityPatch: $patched (cached:$alreadyPatched)"
         } catch (e: Exception) {
             "IdentityPatch: err(${e.message})"
         }
