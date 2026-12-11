@@ -726,6 +726,10 @@ object RuntimeEngine {
                 aServer.start(onLog)
                 audioServer = aServer
                 env["BACHATA_ALSA_SOCKET"] = audioSock.absolutePath
+                val bachataDevDir = File(runtimeRoot, "bachata_dev").apply { mkdirs() }
+                File(bachataDevDir, "x11_fd_present_off").writeText("1")
+                env["BACHATA_DEV_DIR"] = bachataDevDir.absolutePath
+                onLog("[GGPS4] Enabled BACHATA_DEV_DIR/x11_fd_present_off (using Vortek Swapchain)")
                 if (false) {
                 }
 
