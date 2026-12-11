@@ -429,6 +429,234 @@ object RuntimeEngine {
         }
     }
 
+    fun ensurePs4UserDirectories(runtimeRoot: File) {
+        val dirs = listOf(
+            "user/home/1000/savedata",
+            "user/home/1000/trophy",
+            "user/savedata",
+            "user/trophy",
+            "user/sys_modules",
+            "user/fonts",
+            "user/log",
+            ".local/share/shadPS4/sys_modules",
+            ".local/share/shadPS4/user/savedata",
+            ".local/share/shadPS4/user/trophy",
+            ".local/share/shadPS4/fonts",
+            ".config/shadPS4",
+            ".cache/shadPS4/shaders",
+            "bin/user/sys_modules",
+            "bin/user/log",
+            "etc/ssl/certs",
+            "etc/fonts",
+            "usr/share/fonts/truetype"
+        )
+        for (rel in dirs) {
+            try { File(runtimeRoot, rel).mkdirs() } catch (_: Exception) {}
+        }
+        try { File("/storage/emulated/0/PGPS4/sys_modules").mkdirs() } catch (_: Exception) {}
+    }
+
+    fun installBundledFontsAndCerts(context: Context, runtimeRoot: File): Pair<Int, Boolean> {
+        var fontCount = 0
+        val fontTargets = listOf(
+            File(runtimeRoot, "usr/share/fonts/truetype").apply { mkdirs() },
+            File(runtimeRoot, "user/fonts").apply { mkdirs() },
+            File(runtimeRoot, ".local/share/shadPS4/fonts").apply { mkdirs() }
+        )
+        try {
+            val bundledFonts = context.assets.list("fonts")?.filter {
+                it.endsWith(".ttf", true) || it.endsWith(".otf", true)
+            } ?: emptyList()
+            for (name in bundledFonts) {
+                val bytes = context.assets.open("fonts/$name").use { it.readBytes() }
+                for (dir in fontTargets) {
+                    val out = File(dir, name)
+                    if (!out.exists() || out.length() != bytes.size.toLong()) {
+                        out.writeBytes(bytes)
+                    }
+                }
+                fontCount++
+            }
+            val fontsConf = File(runtimeRoot, "etc/fonts/fonts.conf").apply { parentFile?.mkdirs() }
+            fontsConf.writeText(
+                """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>${File(runtimeRoot, "usr/share/fonts/truetype").absolutePath}</dir>
+  <dir>${File(runtimeRoot, "user/fonts").absolutePath}</dir>
+  <cachedir>${File(runtimeRoot, ".cache/fontconfig").apply { mkdirs() }.absolutePath}</cachedir>
+</fontconfig>
+"""
+            )
+        } catch (_: Exception) {}
+
+        var certOk = false
+        try {
+            val certOut = File(runtimeRoot, "etc/ssl/certs/ca-certificates.crt").apply { parentFile?.mkdirs() }
+            val certBytes = context.assets.open("certs/ca-certificates.crt").use { it.readBytes() }
+            if (!certOut.exists() || certOut.length() != certBytes.size.toLong()) {
+                certOut.writeBytes(certBytes)
+            }
+            certOk = certOut.exists() && certOut.length() > 1024L
+        } catch (_: Exception) {
+            val existing = File(runtimeRoot, "etc/ssl/certs/ca-certificates.crt")
+            certOk = existing.exists() && existing.length() > 1024L
+        }
+        return Pair(fontCount, certOk)
+    }
+
+    private fun ensureDefaultShadPs4Config(runtimeRoot: File, width: Int, height: Int) {
+        val defaultToml = """[General]
+isPS4Pro = false
+isDevKit = false
+isFullscreen = true
+fullscreenMode = "Borderless"
+isShowSplash = false
+logFilter = ""
+logType = "async"
+logSync = false
+userName = "PGPS4"
+updateChannel = "Release"
+showChangelog = false
+isTrophyPopupDisabled = true
+trophyNotificationDuration = 6.0
+
+[Input]
+cursorState = 1
+cursorHideTimeout = 5
+useSpecialPad = false
+specialPadClass = 1
+isMotionControlsEnabled = false
+
+[Audio]
+audio_backend = "SDL"
+
+[GPU]
+screenWidth = $width
+screenHeight = $height
+nullGpu = false
+copyGPUBuffers = false
+readbacks = false
+readbacksMode = 0
+vblankDivider = 1
+dumpShaders = false
+patchShaders = false
+
+[Vulkan]
+gpuId = -1
+vkValidation = false
+vkValidationCore = false
+vkValidationSync = false
+vkValidationGpu = false
+rdocEnable = false
+pipelineCacheEnable = true
+pipelineCacheArchive = false
+
+[Debug]
+DebugDump = false
+CollectShader = false
+CopyGPUCmdBuffers = false
+"""
+        val targets = listOf(
+            File(runtimeRoot, ".config/shadPS4/config.toml"),
+            File(runtimeRoot, ".local/share/shadPS4/config.toml"),
+            File(runtimeRoot, "user/config.toml")
+        )
+        for (cfg in targets) {
+            try {
+                if (!cfg.exists() || cfg.readLines().size < 25) {
+                    cfg.parentFile?.mkdirs()
+                    cfg.writeText(defaultToml)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun stageAllSysModules(runtimeRoot: File, gameRootDir: File?, patchDir: File?): List<String> {
+        val sysModTargets = listOf(
+            File(runtimeRoot, ".local/share/shadPS4/sys_modules"),
+            File(runtimeRoot, "user/sys_modules"),
+            File(runtimeRoot, "bin/user/sys_modules")
+        )
+        val sources = listOfNotNull(
+            File("/storage/emulated/0/PGPS4/sys_modules"),
+            File("/storage/emulated/0/PGPS4/vfs/system/common/lib"),
+            File("/storage/emulated/0/PGPS4/vfs/system/priv/lib"),
+            gameRootDir?.let { File(it, "sce_module") },
+            patchDir?.let { File(it, "sce_module") }
+        )
+        val staged = linkedSetOf<String>()
+        for (srcDir in sources) {
+            if (!srcDir.isDirectory) continue
+            val modFiles = srcDir.listFiles { f ->
+                f.isFile && (f.name.endsWith(".sprx", true) || f.name.endsWith(".prx", true))
+            } ?: emptyArray()
+            for (mod in modFiles) {
+                for (dstDir in sysModTargets) {
+                    try {
+                        dstDir.mkdirs()
+                        val dst = File(dstDir, mod.name)
+                        if (!dst.exists() || dst.length() != mod.length()) {
+                            mod.copyTo(dst, overwrite = true)
+                        }
+                    } catch (_: Exception) {}
+                }
+                staged.add(mod.name)
+            }
+        }
+        return staged.toList()
+    }
+
+    fun getInbuiltChecklist(context: Context): List<String> {
+        val runtimeRoot = getRuntimeDir(context)
+        val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
+        val hasCore = File(runtimeRoot, "bin/shadps4").exists() || File(runtimeRoot, "host/shadps4-arm64-fex").exists()
+        val hasRuntimeZip = listOf(
+            File("/storage/emulated/0/PGPS4/runtime.zip"),
+            File("/storage/emulated/0/Download/runtime.zip")
+        ).any { it.exists() && it.length() > 10_000_000L }
+        val hasVortekSrv = File(nativeLibDir, "libvortekrenderer.so").exists()
+        val hasHostLoader = File(nativeLibDir, "libbachata_host_loader.so").exists()
+        val hasXServer = File(nativeLibDir, "libbachata_xserver.so").exists()
+        val bundledFonts = try { context.assets.list("fonts")?.size ?: 0 } catch (_: Exception) { 0 }
+        val hasBundledCert = try { context.assets.open("certs/ca-certificates.crt").use { it.available() > 0 } } catch (_: Exception) { false }
+        val drvMode = getDriverMode(context)
+        val turnips = GameConfigManager.listTurnipDrivers(context)
+        val activeTurnip = GameConfigManager.getActiveTurnipFile(context)?.parentFile?.let { d ->
+            val nf = File(d, "name.txt")
+            if (nf.exists()) nf.readText().trim() else d.name
+        } ?: "None"
+        val res = getSavedResolution(context)
+        val vram = getVortekMemoryMb(context)
+        val modCount = listOf(
+            File("/storage/emulated/0/PGPS4/sys_modules"),
+            File("/storage/emulated/0/PGPS4/vfs/system/common/lib"),
+            File("/storage/emulated/0/PGPS4/vfs/system/priv/lib"),
+            File(runtimeRoot, "user/sys_modules")
+        ).flatMap { d ->
+            d.listFiles { f -> f.isFile && (f.name.endsWith(".sprx", true) || f.name.endsWith(".prx", true)) }?.map { it.name.lowercase() } ?: emptyList()
+        }.distinct().size
+
+        return listOf(
+            "[${if (hasCore) "OK" else if (hasRuntimeZip) "AUTO" else "MISSING"}] Core: ${if (hasCore) "shadps4-arm64-fex Ready" else if (hasRuntimeZip) "runtime.zip ready to auto-extract" else "Import runtime.zip"}",
+            "[${if (hasVortekSrv && hasHostLoader && hasXServer) "OK" else "MISSING"}] Native Bridge: Vortek=${if (hasVortekSrv) "OK" else "NO"} | Loader=${if (hasHostLoader) "OK" else "NO"} | X11=${if (hasXServer) "OK" else "NO"}",
+            "[OK] GPU Driver: ${if (drvMode == "system") "System Adreno Vulkan" else "Turnip ($activeTurnip)"} (${turnips.size} Turnip installed)",
+            "[${if (bundledFonts > 0) "OK" else "MISSING"}] System Fonts: $bundledFonts inbuilt TTF | SSL Certs: ${if (hasBundledCert) "OK" else "MISSING"}",
+            "[OK] Config & Target: ${res.label} (${res.width}x${res.height}) | VRAM: ${vram}MB | sys_modules: $modCount (.sprx/.prx)"
+        )
+    }
+
+    fun getInbuiltStatusSummary(context: Context): String {
+        val runtimeRoot = getRuntimeDir(context)
+        val hasCore = File(runtimeRoot, "bin/shadps4").exists() || File(runtimeRoot, "host/shadps4-arm64-fex").exists()
+        val drvMode = getDriverMode(context)
+        val drvLabel = if (drvMode == "system") "SystemVK" else "Turnip"
+        val res = getSavedResolution(context)
+        val fonts = try { context.assets.list("fonts")?.size ?: 0 } catch (_: Exception) { 0 }
+        val certs = try { context.assets.open("certs/ca-certificates.crt").use { true } } catch (_: Exception) { false }
+        return "Core:${if (hasCore) "OK" else "AutoZip"} | Drv:$drvLabel | ${res.label} | ${getVortekMemoryMb(context)}MB | Fonts:$fonts | Cert:${if (certs) "OK" else "NO"}"
+    }
+
     private fun installBundledVortekClient(context: Context, runtimeRoot: File): File {
         val hostLibDir = File(runtimeRoot, "host/lib").apply { mkdirs() }
         val vortekSo = File(hostLibDir, "libvulkan_vortek.so")
