@@ -10,7 +10,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 object BachataControlServer {
     private val running = AtomicBoolean(false)
@@ -18,14 +17,12 @@ object BachataControlServer {
     private var clientSocket: LocalSocket? = null
     private var writer: BufferedWriter? = null
     private var acceptThread: Thread? = null
-    private val seq = AtomicLong(1)
 
     @Volatile var socketPath: String = ""
         private set
     @Volatile var contractToken: String = ""
         private set
 
-    // Current virtual controller state
     private val activeKeys = mutableSetOf<XKeycode>()
     @Volatile private var extraMask: Int = 0
 
@@ -73,7 +70,6 @@ object BachataControlServer {
                             writer = BufferedWriter(OutputStreamWriter(client.outputStream))
                         }
                         onLog("[PGPS4-CTRL] Controller transport attached ($socketPath)")
-                        // Protocol v2 handshake required before runtime accepts INPUT frames
                         synchronized(this) {
                             try {
                                 writer?.write("BACHATA/1 HELLO version=2 contract=$contractToken\n")
@@ -142,24 +138,28 @@ object BachataControlServer {
             if (XKeycode.KEY_I in activeKeys) ry = 0
             if (XKeycode.KEY_K in activeKeys) ry = 255
 
-            // Face buttons & shoulders (GGPS4 OnScreenController mapping)
-            if (XKeycode.KEY_ENTER in activeKeys || XKeycode.KEY_SPACE in activeKeys) buttons = buttons or BTN_CROSS
-            if (XKeycode.KEY_B in activeKeys || XKeycode.KEY_X in activeKeys) buttons = buttons or BTN_CIRCLE
-            if (XKeycode.KEY_E in activeKeys || XKeycode.KEY_V in activeKeys) buttons = buttons or BTN_SQUARE
-            if (XKeycode.KEY_C in activeKeys || XKeycode.KEY_N in activeKeys) buttons = buttons or BTN_TRIANGLE
+            // Exact GGPS4 OnScreenController.kt mapping
+            if (XKeycode.KEY_N in activeKeys) buttons = buttons or BTN_CROSS
+            if (XKeycode.KEY_B in activeKeys) buttons = buttons or BTN_CIRCLE
+            if (XKeycode.KEY_V in activeKeys) buttons = buttons or BTN_SQUARE
+            if (XKeycode.KEY_C in activeKeys) buttons = buttons or BTN_TRIANGLE
 
             if (XKeycode.KEY_Q in activeKeys) buttons = buttons or BTN_L1
             if (XKeycode.KEY_U in activeKeys) buttons = buttons or BTN_R1
-            if (XKeycode.KEY_O in activeKeys) { buttons = buttons or BTN_L2; l2 = 255 }
-            if (XKeycode.KEY_M in activeKeys) { buttons = buttons or BTN_R2; r2 = 255 }
+            if (XKeycode.KEY_E in activeKeys) { buttons = buttons or BTN_L2; l2 = 255 }
+            if (XKeycode.KEY_O in activeKeys) { buttons = buttons or BTN_R2; r2 = 255 }
 
-            if (XKeycode.KEY_F12 in activeKeys) buttons = buttons or BTN_OPTIONS
+            if (XKeycode.KEY_X in activeKeys) buttons = buttons or BTN_L3
+            if (XKeycode.KEY_M in activeKeys) buttons = buttons or BTN_R3
+
+            if (XKeycode.KEY_ENTER in activeKeys) buttons = buttons or BTN_OPTIONS
+            if (XKeycode.KEY_SPACE in activeKeys) buttons = buttons or BTN_TOUCHPAD
         }
 
         if ((buttons and BTN_L2) != 0) l2 = 255
         if ((buttons and BTN_R2) != 0) r2 = 255
 
-        val line = "BACHATA/1 INPUT slot=0 seq=${seq.getAndIncrement()} buttons=${buttons.toUInt()} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
+        val line = "BACHATA/1 INPUT slot=0 buttons=${buttons.toUInt()} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
         synchronized(this) {
             try {
                 writer?.write(line)
