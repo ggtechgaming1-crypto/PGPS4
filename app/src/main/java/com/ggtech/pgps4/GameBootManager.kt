@@ -190,9 +190,11 @@ object GameBootManager {
             appendBridgeLog("[PGPS4-BIONIC] Vulkan: $vkLabel | LLE PRX: ${if (staged.isEmpty()) "none" else staged.joinToString(", ")}")
             appendBridgeLog("[PGPS4-BIONIC] Game: $title ($safeId) -> $ebootPath")
 
-            val (ctrlSock, ctrlContract) = BachataControlServer.start(pgps4Root) { appendBridgeLog(it) }
+            val bachataStorageRoot = File(ctx.filesDir, "bachata_runtime").apply { mkdirs() }
+        val (ctrlSock, ctrlContract) = BachataControlServer.start(bachataStorageRoot) { appendBridgeLog(it) }
         val argv = arrayOf(
             "shadps4",
+            "--bachata-storage-root", bachataStorageRoot.absolutePath,
             "--bachata-socket", ctrlSock,
             "--bachata-contract", ctrlContract,
             "--game", ebootFile.absolutePath

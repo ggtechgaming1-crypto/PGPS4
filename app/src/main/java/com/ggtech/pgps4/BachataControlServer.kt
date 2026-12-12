@@ -49,14 +49,19 @@ object BachataControlServer {
 
     fun start(baseDir: File, onLog: (String) -> Unit): Pair<String, String> {
         stop()
+        baseDir.mkdirs()
         val token = UUID.randomUUID().toString().replace("-", "").take(16)
-        val abstractName = "pgps4_bachata_${android.os.Process.myPid()}_${System.currentTimeMillis() % 10000}"
-        socketPath = "@$abstractName"
+        val sockFile = File(baseDir, "ctrl.sock")
+        if (sockFile.exists()) sockFile.delete()
+        socketPath = sockFile.absolutePath
         contractToken = token
         running.set(true)
 
         try {
-            val srv = LocalServerSocket(abstractName)
+            val bindSock = LocalSocket(LocalSocket.SOCKET_STREAM)
+            bindSock.bind(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+            android.system.Os.listen(bindSock.fileDescriptor, 8)
+            val srv = LocalServerSocket(bindSock.fileDescriptor)
             serverSocket = srv
             acceptThread = Thread({
                 while (running.get()) {
