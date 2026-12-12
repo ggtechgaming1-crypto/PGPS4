@@ -362,30 +362,30 @@ fun BachataOnScreenController(
             }
         }
 
-        EditableSlot("L2", Alignment.TopStart, PaddingValues(top = 6.dp)) { s, sel ->
-            Ds4PillButton("L2", (66f * s).dp, (32f * s).dp, listOf(XKeycode.KEY_E), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+        EditableSlot("L1", Alignment.TopStart, PaddingValues(top = 6.dp, start = 76.dp)) { s, sel ->
+            Ds4PillButton("L1", (94f * s).dp, (42f * s).dp, listOf(XKeycode.KEY_Q), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
         }
-        EditableSlot("L1", Alignment.TopStart, PaddingValues(top = 46.dp)) { s, sel ->
-            Ds4PillButton("L1", (66f * s).dp, (32f * s).dp, listOf(XKeycode.KEY_Q), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+        EditableSlot("L2", Alignment.TopStart, PaddingValues(top = 56.dp, start = 12.dp)) { s, sel ->
+            Ds4PillButton("L2", (82f * s).dp, (38f * s).dp, listOf(XKeycode.KEY_E), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
         }
 
         // TOP-RIGHT: R2, R1
-        EditableSlot("R2", Alignment.TopEnd, PaddingValues(top = 6.dp)) { s, sel ->
-            Ds4PillButton("R2", (66f * s).dp, (32f * s).dp, listOf(XKeycode.KEY_O), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+        EditableSlot("R1", Alignment.TopEnd, PaddingValues(top = 6.dp, end = 76.dp)) { s, sel ->
+            Ds4PillButton("R1", (94f * s).dp, (42f * s).dp, listOf(XKeycode.KEY_U), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
         }
-        EditableSlot("R1", Alignment.TopEnd, PaddingValues(top = 46.dp)) { s, sel ->
-            Ds4PillButton("R1", (66f * s).dp, (32f * s).dp, listOf(XKeycode.KEY_U), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+        EditableSlot("R2", Alignment.TopEnd, PaddingValues(top = 56.dp, end = 12.dp)) { s, sel ->
+            Ds4PillButton("R2", (82f * s).dp, (38f * s).dp, listOf(XKeycode.KEY_O), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
         }
 
         // TOP-CENTER: SHARE | TOUCHPAD | OPTIONS
-        EditableSlot("SHARE", Alignment.TopCenter, PaddingValues(top = 4.dp, end = 178.dp)) { s, sel ->
+        EditableSlot("SHARE", Alignment.BottomCenter, PaddingValues(bottom = 4.dp, end = 148.dp)) { s, sel ->
             Ds4PillButton("SHARE", (56f * s).dp, (26f * s).dp, listOf(XKeycode.KEY_F12), config.hapticsEnabled, isEditMode, sel, ::dispatchKey, 9.5f)
         }
-        EditableSlot("TOUCHPAD", Alignment.TopCenter, PaddingValues(top = 4.dp)) { s, sel ->
-            Ds4PillButton("TOUCHPAD", (108f * s).dp, (30f * s).dp, listOf(XKeycode.KEY_SPACE), config.hapticsEnabled, isEditMode, sel, ::dispatchKey, 10f)
+        EditableSlot("TOUCHPAD", Alignment.BottomCenter, PaddingValues(bottom = 4.dp)) { s, sel ->
+            Ds4PillButton("TOUCHPAD", (82f * s).dp, (26f * s).dp, listOf(XKeycode.KEY_SPACE), config.hapticsEnabled, isEditMode, sel, ::dispatchKey, 9.5f)
         }
-        EditableSlot("OPTIONS", Alignment.TopCenter, PaddingValues(top = 4.dp, start = 184.dp)) { s, sel ->
-            Ds4PillButton("OPTIONS", (62f * s).dp, (26f * s).dp, listOf(XKeycode.KEY_ENTER), config.hapticsEnabled, isEditMode, sel, ::dispatchKey, 9.5f)
+        EditableSlot("OPTIONS", Alignment.BottomCenter, PaddingValues(bottom = 4.dp, start = 148.dp)) { s, sel ->
+            Ds4PillButton("OPTIONS", (60f * s).dp, (26f * s).dp, listOf(XKeycode.KEY_ENTER), config.hapticsEnabled, isEditMode, sel, ::dispatchKey, 9.5f)
         }
 
         // BOTTOM-LEFT: D-PAD + L3 + LEFT ANALOG
@@ -393,16 +393,16 @@ fun BachataOnScreenController(
             DualShockDPad((124f * s).dp, config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
         }
         if (config.showAnalogSticks) {
-            EditableSlot("L3", Alignment.BottomStart, PaddingValues(bottom = 114.dp, start = 172.dp)) { s, sel ->
-                Ds4CircleButton("L3", (34f * s).dp, Color(0xFF38BDF8), 11f, listOf(XKeycode.KEY_X), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+            EditableSlot("L3", Alignment.BottomStart, PaddingValues(bottom = 8.dp, start = 10.dp)) { s, sel ->
+                Ds4CircleButton("L3", (36f * s).dp, Color(0xFF38BDF8), 11f, listOf(XKeycode.KEY_X), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
             }
 
         }
 
         // BOTTOM-RIGHT: RIGHT ANALOG + R3 + INDIVIDUAL FACE BUTTONS
         if (config.showAnalogSticks) {
-            EditableSlot("R3", Alignment.BottomEnd, PaddingValues(bottom = 114.dp, end = 184.dp)) { s, sel ->
-                Ds4CircleButton("R3", (34f * s).dp, Color(0xFF38BDF8), 11f, listOf(XKeycode.KEY_M), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
+            EditableSlot("R3", Alignment.BottomEnd, PaddingValues(bottom = 8.dp, end = 10.dp)) { s, sel ->
+                Ds4CircleButton("R3", (36f * s).dp, Color(0xFF38BDF8), 11f, listOf(XKeycode.KEY_M), config.hapticsEnabled, isEditMode, sel, ::dispatchKey)
             }
 
         }
