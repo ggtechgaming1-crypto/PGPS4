@@ -131,6 +131,12 @@ jobs:
                       patched += 1
 
           assert patched >= 11, f"Expected >=11 enforcers patched, got {patched}"
+          # 3. Bypass FEXCore::Allocator::aligned_free -> ret (prevents rpfree SEGV on Android Scudo 0xb4 pointers)
+          af_va = int(next(l for l in syms if l.endswith("_ZN7FEXCore9Allocator12aligned_freeEPv")).split()[0], 16)
+          af_off = va_to_off(af_va)
+          b[af_off:af_off+4] = ret_void
+          print(f"Patched FEXCore::Allocator::aligned_free at 0x{af_off:x} -> ret")
+
           p.write_bytes(b)
           print(f"SUCCESS: Patched HostIdentityAccepted, IsAllowedOfficialHost, and all {patched} enforcer copies!")
           PY
