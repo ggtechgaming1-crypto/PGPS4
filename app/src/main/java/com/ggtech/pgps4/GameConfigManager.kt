@@ -128,6 +128,7 @@ object GameConfigManager {
     }
 
     fun applyConfigToShadPs4(context: Context, runtimeRoot: File, titleId: String) {
+        XmlPatchManager.syncToRuntime(context, runtimeRoot)
         val cfg = loadConfig(context, titleId)
         val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
             ?: RuntimeEngine.getSavedResolution(context)
@@ -151,7 +152,9 @@ object GameConfigManager {
                 txt = replaceToml(txt, "vblankDivider", cfg.vblankDivider.toString())
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
+                txt = replaceToml(txt, "shouldCopyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "readbacks", cfg.readbacks.toString())
+                txt = replaceToml(txt, "readbackLinearImages", cfg.readbacks.toString())
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
                 txt = replaceToml(txt, "logType", "\"${cfg.logType}\"")
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")

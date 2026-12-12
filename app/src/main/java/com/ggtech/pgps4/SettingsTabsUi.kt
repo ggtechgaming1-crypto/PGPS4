@@ -21,6 +21,7 @@ fun Pgps4TabBar(
 ) {
     val tabs = listOf(
         "games" to "Games ($gamesCount)",
+        "patches" to "Patches",
         "graphics" to "Graphics",
         "system" to "Audio/Sys",
         "fex" to "FEX/VFS",
@@ -402,5 +403,68 @@ private fun SettingSwitchRow(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+
+@Composable
+fun PatchesSettingsTab(context: Context) {
+    var patches by remember { mutableStateOf(XmlPatchManager.loadPatches(context)) }
+    var statusMsg by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "God of War III XML Patches (${patches.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Real shadPS4 MemoryPatcher XML. Requires Game Update 01.02 (CUSA01715-patch folder beside CUSA01715).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        patches = XmlPatchManager.applyRecommendedPreset(context)
+                        statusMsg = "Applied Recommended Glitch-Fix + 720p Preset"
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Apply Recommended Glitch-Fix Preset")
+                }
+                if (statusMsg.isNotEmpty()) {
+                    Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                patches.forEach { entry ->
+                    SettingSwitchRow(
+                        title = entry.name,
+                        subtitle = "AppVer ${entry.appVer} | XML isEnabled=${entry.isEnabled}",
+                        checked = entry.isEnabled,
+                        onCheckedChange = { checked ->
+                            patches = XmlPatchManager.setPatchEnabled(context, entry.name, checked)
+                            statusMsg = "${entry.name} -> ${if (checked) "ON" else "OFF"}"
+                        }
+                    )
+                }
+            }
+        }
     }
 }

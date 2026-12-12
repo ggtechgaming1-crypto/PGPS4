@@ -1,0 +1,251 @@
+<?xml version="1.0"?>
+<!-- gow3_pc: ported to the CUSA01623 v01.02 eboot.bin with sha256
+     d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299 (scripts/patches.py checks it).
+     The shadPS4 file targets another build of 01.02: its code addresses in 0x564000-0x56bfff are
+     0x10 higher and in 0x5f0000-0x609fff 0x120 lower here; data addresses match. Every ported
+     address holds the expected original value (1920, 1080, 960x540, video arena 0x50000000).
+     "Frame Rate Patch - 120 FPS" is ported by hand: the frame rate constant (59.94) is at 0x75dbe4
+     and the swing energy multiplier reads the frame rate at 0x48ff1a; its replacement LEA points at
+     the 60.0 constant at 0x6fc0d8. "Skip Intro" is ported by hand: its writes are 0x10 higher at
+     0x584950 and 0x4c8440 (the boot-state getter), its call site 0x41b36a is unchanged (callee
+     0x4b4c90), and its cave is the 16-byte NOP pad at 0x612170; the flag 0x1e79258 matches. -->
+<Patch>
+    <TitleID>
+        <ID>CUSA01623</ID>
+        <ID>CUSA01715</ID>
+    </TitleID>
+    <Metadata Title="God of War III Remastered" Name="Bug Fix - Texture Corruption Fix" Note="Fixes corrupted textures in the game by increasing the Video Arena size, allowing the game to use more video memory for textures and effects. Requires setting DMEM to 2048 MB or more, or the game crashes. Enable either this patch or one resolution patch, never both." Author="cuesta4" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="00000090" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 480p" Note="Decreases game output resolution to 854x480 and increases Video Arena to 2.25 GiB. Requires setting DMEM to 2048 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="56030000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="e0010000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="5603" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="e001" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="e0010000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="56030000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="56030000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="e0010000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <!-- Post-processing half-resolution render targets; upstream gow3_pc PR #613.
+                 Keep these at exactly half of the selected display size (480p/720p/900p). -->
+            <Line Type="bytes" Address="0x007f2a3c" Value="ab010000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="f0000000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="00000090" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 720p" Note="Decreases game output resolution to 1280x720 and increases Video Arena to 2.25 GiB. Requires setting DMEM to 2048 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="00050000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="d0020000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="0005" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="d002" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="d0020000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="00050000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="00050000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="d0020000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <!-- GoW III's native post-processing targets are half the guest output.
+                 Port of verified SpartanPort PR #613; without these, 720p
+                 geometry still feeds 960x540 post-process allocations. -->
+            <Line Type="bytes" Address="0x007f2a3c" Value="80020000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="68010000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="00000090" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 900p" Note="Decreases game output resolution to 1600x900 and optionally increases Video Arena to 2.25 GiB. Requires setting DMEM to 2048 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="40060000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="84030000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="4006" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="8403" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="84030000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="40060000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="40060000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="84030000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <!-- Post-processing half-resolution render targets; upstream gow3_pc PR #613.
+                 Keep these at exactly half of the selected display size (480p/720p/900p). -->
+            <Line Type="bytes" Address="0x007f2a3c" Value="20030000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="c2010000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="00000090" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 1440p" Note="Increases game output resolution to 2560x1440 and Video Arena to 2.75 GiB. Requires setting DMEM to 3072 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="000a0000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="a0050000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="000a" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="a005" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="a0050000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="000a0000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="000a0000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="a0050000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <Line Type="bytes" Address="0x007c46b4" Value="000a0000" Pattern="ff ff ff ff 01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x007c46b8" Value="a0050000" Pattern="01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x0056bb82" Value="a0050000" Pattern="e8 ?? ?? ?? ?? 4c 89 24 24 ba 01 00 00 00 41 b8 38 04 00 00" At="16"/>
+            <Line Type="bytes" Address="0x0060953d" Value="a0050000" Pattern="83 39 00 74 19 48 8b 78 38 ba 38 04 00 00 48 89 de" At="10"/>
+            <Line Type="bytes" Address="0x007f2a3c" Value="00050000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="d0020000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="000000b0" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 1800p" Note="Increases game output resolution to 3200x1800 and Video Arena to 3.25 GiB. Requires setting DMEM to 4608 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="800c0000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="08070000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="800c" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="0807" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="08070000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="800c0000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="800c0000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="08070000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <Line Type="bytes" Address="0x007c46b4" Value="800c0000" Pattern="ff ff ff ff 01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x007c46b8" Value="08070000" Pattern="01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x0056bb82" Value="08070000" Pattern="e8 ?? ?? ?? ?? 4c 89 24 24 ba 01 00 00 00 41 b8 38 04 00 00" At="16"/>
+            <Line Type="bytes" Address="0x0060953d" Value="08070000" Pattern="83 39 00 74 19 48 8b 78 38 ba 38 04 00 00 48 89 de" At="10"/>
+            <Line Type="bytes" Address="0x007f2a3c" Value="40060000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="84030000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="000000d0" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 4K" Note="Increases game output resolution to 3840x2160 and Video Arena to approximately 4 GB (3.75 GiB). Requires setting DMEM to 6144 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005f0b3b" Value="000f0000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="70080000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="000f" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="7008" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="70080000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="000f0000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="000f0000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="70080000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <Line Type="bytes" Address="0x007c46b4" Value="000f0000" Pattern="ff ff ff ff 01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x007c46b8" Value="70080000" Pattern="01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x0056bb82" Value="70080000" Pattern="e8 ?? ?? ?? ?? 4c 89 24 24 ba 01 00 00 00 41 b8 38 04 00 00" At="16"/>
+            <Line Type="bytes" Address="0x0060953d" Value="70080000" Pattern="83 39 00 74 19 48 8b 78 38 ba 38 04 00 00 48 89 de" At="10"/>
+            <Line Type="bytes" Address="0x007f2a3c" Value="80070000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="38040000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" VideoArena="true" Value="000000f0" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Resolution Patch - 8K" Note="Experimental 8K render resolution (7680x4320). Uses single-sample scene buffers to leave room for textures. Uses the largest current Video Arena tier (3.98 GiB); full-game stability at 8K is not yet verified. Requires setting DMEM to 6144 MB or more. Only leave one resolution patch enabled; do not enable it with Bug Fix - Texture Corruption Fix." Author="kvicken + cuesta4" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x0055a876" Value="9090" Pattern="48 8d 05 ?? ?? ?? ?? 83 38 00 74 1e 41 c7 44 24 7c 00 00 00 00" At="10"/>
+            <Line Type="bytes" Address="0x005f0b3b" Value="001e0000" Pattern="48 8d 75 a0 89 c7 e8 ?? ?? ?? ?? 41 c7 45 0c 80 07 00 00" At="15"/>
+            <Line Type="bytes" Address="0x005f0b43" Value="e0100000" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="4"/>
+            <Line Type="bytes" Address="0x005f0b4c" Value="001e" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="13"/>
+            <Line Type="bytes" Address="0x005f0b53" Value="e010" Pattern="41 c7 45 10 38 04 00 00 66 41 c7 45 14 80 07 66 41 c7 45 16 38 04" At="20"/>
+            <Line Type="bytes" Address="0x005643f3" Value="e0100000" Pattern="c7 04 24 38 04 00 00 48 8d 3d ?? ?? ?? ?? 41 b9 80 07 00 00" At="3"/>
+            <Line Type="bytes" Address="0x00564400" Value="001e0000" Pattern="41 b9 80 07 00 00 4c 89 f9 4d 89 e0 e8 ?? ?? ?? ??" At="2"/>
+            <Line Type="bytes" Address="0x005ff769" Value="001e0000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="6"/>
+            <Line Type="bytes" Address="0x005ff76f" Value="e0100000" Pattern="bf 00 01 00 00 b9 80 07 00 00 41 b8 38 04 00 00" At="12"/>
+            <Line Type="bytes" Address="0x007c46b4" Value="001e0000" Pattern="ff ff ff ff 01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x007c46b8" Value="e0100000" Pattern="01 00 00 00 80 07 00 00 38 04 00 00 0a e0 f2 00 0a e0 f2 00" At="8"/>
+            <Line Type="bytes" Address="0x0056bb82" Value="e0100000" Pattern="e8 ?? ?? ?? ?? 4c 89 24 24 ba 01 00 00 00 41 b8 38 04 00 00" At="16"/>
+            <Line Type="bytes" Address="0x0060953d" Value="e0100000" Pattern="83 39 00 74 19 48 8b 78 38 ba 38 04 00 00 48 89 de" At="10"/>
+            <Line Type="bytes" Address="0x007f2a3c" Value="000f0000" Pattern="00 00 00 00 0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007f2a40" Value="70080000" Pattern="0a e0 f2 00 c0 03 00 00 1c 02 00 00 01 00 00 00 00 00 00 00" At="8"/>
+            <Line Type="bytes" Address="0x007cd918" Value="000000ff" Pattern="00 00 00 43 00 00 80 3f 00 00 00 50 00 00 00 00 00 04 00 00" At="8"/>
+        </PatchList>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Frame Rate Patch - 120 FPS" Note="Raises the engine maximum framerate from 59.94 to 120 FPS so the frametime clamp produces a 1/120 second gameplay delta. Corrects swing energy calculations to match the original 60 Hz simulation. Requires setting VBlank to 120 FPS." Author="kvicken" PatchVer="1.1" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x0048ff1a" Value="488d05{rel:sixty:0}" Pattern="c5 fa 11 85 98 fb ff ff 48 8d 05 ?? ?? ?? ?? c5 fa 10 00" At="8"/>
+            <Line Type="bytes" Address="0x0075dbe4" Value="0000f042" Pattern="00 00 80 3f 00 00 48 42 8f c2 6f 42 00 00 c8 42 00 00 00 5f" At="8"/>
+        </PatchList>
+        <Target Name="sixty" Address="0x006fc0d8" Pattern="c5 fa 59 85 9c fd ff ff c5 fa 59 05 ?? ?? ?? ?? e8 ?? ?? ?? ?? c5 f9 70 c0 00" At="12" Ref="1" Tail="0"/>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Frame Rate Patch - 240 FPS" Note="The 120 FPS patch with the engine maximum framerate at 240 FPS (frametime clamp of 1/240 second), adapted by Felipe Prado. Same swing energy correction. Requires setting VBlank to 240 FPS." Author="kvicken, gow3_pc" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x0048ff1a" Value="488d05{rel:sixty:0}" Pattern="c5 fa 11 85 98 fb ff ff 48 8d 05 ?? ?? ?? ?? c5 fa 10 00" At="8"/>
+            <Line Type="bytes" Address="0x0075dbe4" Value="00007043" Pattern="00 00 80 3f 00 00 48 42 8f c2 6f 42 00 00 c8 42 00 00 00 5f" At="8"/>
+        </PatchList>
+        <Target Name="sixty" Address="0x006fc0d8" Pattern="c5 fa 59 85 9c fd ff ff c5 fa 59 05 ?? ?? ?? ?? e8 ?? ?? ?? ?? c5 f9 70 c0 00" At="12" Ref="1" Tail="0"/>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Skip Intro" Note="Skips the initial logos. Thanks to illusion0001 aka illusionyy for the PS3 patch which made this very easy." Author="cuesta4" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x00584950" Value="eb34" Pattern="48 89 e5 e8 ?? ?? ?? ?? 80 3d ?? ?? ?? ?? 00 75 34" AltPattern="48 89 e5 e8 ?? ?? ?? ?? 80 3d ?? ?? ?? ?? 00 75 ??" KeepRel8="true" At="15"/>
+            <Line Type="bytes" Address="0x004c8440" Value="c705{rel:flag:4}01000000b801000000c3" Pattern="48 8d 05 ?? ?? ?? ?? 8b 00 c3 66 0f 1f 44 00 00 c6 05 ?? ?? ?? ?? 01" At="0"/>
+            <Line Type="bytes" Address="0x0041b36a" Value="e8{rel:cave:0}" Pattern="e8 ?? ?? ?? ?? 85 c0 75 05 e8 ?? ?? ?? ?? 41 ff 45 00" At="9"/>
+            <Line Type="bytes" Address="0x00612170" Value="c705{rel:flag:4}01000000e9{rel:callee:0}" Pattern="90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 48 89 37" At="0"/>
+        </PatchList>
+        <Target Name="flag" Address="0x01e79258" Pattern="80 3d ?? ?? ?? ?? 01 75 0a c7 05 ?? ?? ?? ?? 01 00 00 00 c3" At="11" Ref="1" Tail="4"/>
+        <Target Name="cave" Address="0x00612170" Line="3"/>
+        <Target Name="callee" Address="0x004b4c90" Pattern="e8 ?? ?? ?? ?? 85 c0 75 05 e8 ?? ?? ?? ?? 41 ff 45 00" At="10" Ref="1" Tail="0"/>
+    </Metadata>
+    <Metadata Title="God of War III Remastered" Name="Skip Any Video With X Button" Note="Allows manual skipping of cinematics any cinematic with the X button. Thanks to illusion0001 aka illusionyy for the PS3 patch which made this very easy." Author="cuesta4" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <Line Type="bytes" Address="0x0041b2a3" Value="7542" Pattern="e8 ?? ?? ?? ?? 31 c9 80 3d ?? ?? ?? ?? 00 75 4a" At="14"/>
+            <Line Type="bytes" Address="0x0041b2e7" Value="b901000000909090" Pattern="8b 00 eb 05 e8 ?? ?? ?? ?? 85 c0 0f 95 c0 0f b6 c8" At="9"/>
+        </PatchList>
+    </Metadata>
+    <!-- Each frame ends with WAIT_REG_MEM(label 5 != index of the frame two before) and an EOP
+         writing label 2 = frame index; the EOP thread flips label 2's buffer and, once flipped,
+         writes label 5 = label 2. The index of the frame two before comes from the frame index
+         variable (0x18ba600, .bss): it starts at 0, the first frame's own index, so the second
+         frame waits for label 5 != 0, which only holds until the first flip is done. When that
+         flip finishes first, only the second frame's EOP could change label 5: GPU and game wait
+         for each other (black screen, FPS counter running; issue #111). Starting the variable at
+         2, the index before 0 in the 0-1-2 rotation, removes the deadlock; the game overwrites it
+         from the first frame on. The variable is found through the store in the frame end code. -->
+    <Metadata Title="God of War III Remastered" Name="Bug Fix - Startup Black Screen" Note="Fixes the black screen at startup with the FPS counter running: the frame pacing index starts at 2 instead of 0, so the second frame no longer waits for a flip that only it can trigger." Author="gow3_pc" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="true">
+        <PatchList>
+            <Line Type="bytes32" Address="0x018ba600" Target="frame_index" Value="0x00000002"/>
+        </PatchList>
+        <Target Name="frame_index" Address="0x018ba600" Pattern="8b 05 ?? ?? ?? ?? 89 05 ?? ?? ?? ?? 44 89 35 ?? ?? ?? ?? c6 05 ?? ?? ?? ?? 01" At="15" Ref="1" Tail="0"/>
+    </Metadata>
+    <!-- Opt-in from effect_dynamic_shadows=0. The launcher checks the SHA
+         and the compiler locates the no-shadow-job path by signature. -->
+    <Metadata Title="God of War III Remastered" Name="Disable Dynamic Shadows"
+        Note="Turns off the dynamic shadow jobs on verified executables. Experimental."
+        Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x005b739b" Value="eb32" Pattern="83 bb 80 01 00 00 00 74 32 4c 8d 7d a8" AltPattern="83 bb 80 01 00 00 00 74 ?? 4c 8d 7d a8" KeepRel8="true" At="7"/>
+        </PatchList>
+    </Metadata>
+<Metadata Title="God of War III Remastered" Name="Disable SSAO" Note="Optional effect patch; original-byte and executable-profile checks are required at launch." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false" Validation="signature-gated">
+        <PatchList>
+            <Line Type="bytes" Address="0x60b188" Value="e9{rel:ssao_end:0}90" Pattern="48 8b 01 48 89 45 d0 48 85 f6 0f 85 ?? ?? ?? ?? 66 c7 85 a4 fd ff ff 00 00" At="10" />
+        </PatchList>
+        <Target Name="ssao_end" Address="0x60bfb7" Pattern="48 8b 01 48 89 45 d0 48 85 f6 0f 85 ?? ?? ?? ?? 66 c7 85 a4 fd ff ff 00 00" At="12" Ref="1" Tail="0" />
+    </Metadata>
+
+<Metadata Title="God of War III Remastered" Name="Disable Motion Blur" Note="Optional effect patch; original-byte and executable-profile checks are required at launch." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false" Validation="signature-gated">
+        <PatchList>
+            <Line Type="bytes" Address="0x4f1130" Value="c5f857c09090" Pattern="4c 8d 6b d0 c4 c1 7a 10 47 0c c5 fa 11 45 d4" At="4" />
+            <Line Type="bytes" Address="0x4f1180" Value="c5f857c09090" Pattern="c4 c1 7a 10 47 0c c5 fa 11 83 a4 01 00 00 48 8b 1b" At="0" />
+        </PatchList>
+    </Metadata>
+
+<Metadata Title="God of War III Remastered" Name="Disable Depth of Field" Note="Optional effect patch; original-byte and executable-profile checks are required at launch." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false" Validation="signature-gated">
+        <PatchList>
+            <Line Type="bytes" Address="0x5673bd" Value="c5f857c09090" Pattern="c5 fa 10 6d e4 c4 c1 7a 10 47 48 c4 c1 7a 10 4f 44" At="5" />
+            <Line Type="bytes" Address="0x5673cf" Value="c5e057db9090" Pattern="c4 c1 7a 10 4f 44 c4 c1 7a 10 57 3c c4 c1 7a 10 5f 40 c5 da 58 e4" At="12" />
+        </PatchList>
+    </Metadata>
+
+<Metadata Title="God of War III Remastered" Name="Disable Bloom" Note="Optional effect patch; original-byte and executable-profile checks are required at launch." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false" Validation="signature-gated">
+        <PatchList>
+            <Line Type="bytes" Address="0x47f3a3" Value="c5e857d2909090909090" Pattern="c4 c1 7a 10 94 24 80 04 00 00 c4 c1 7a 10 9c 24 84 04 00 00" At="0" />
+            <Line Type="bytes" Address="0x47f3ad" Value="c5e057db909090909090" Pattern="c4 c1 7a 10 94 24 80 04 00 00 c4 c1 7a 10 9c 24 84 04 00 00" At="10" />
+            <Line Type="bytes" Address="0x4971d2" Value="c5f057c99090909090" Pattern="c4 c1 7a 10 8f 80 04 00 00 c4 c1 7a 10 97 84 04 00 00" At="0" />
+            <Line Type="bytes" Address="0x4971db" Value="c5e857d29090909090" Pattern="c4 c1 7a 10 8f 80 04 00 00 c4 c1 7a 10 97 84 04 00 00" At="9" />
+        </PatchList>
+    </Metadata>
+
+<Metadata Title="God of War III Remastered" Name="Disable Soft Particles" Note="Optional effect patch; original-byte and executable-profile checks are required at launch." Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false" Validation="signature-gated">
+        <PatchList>
+            <Line Type="bytes" Address="0x59d9af" Value="b00090" Pattern="c5 f8 57 c0 c5 f8 2e 00 0f 95 c0 eb 06 31 c0 eb 02 31 c0 45 84 ed" At="8" />
+        </PatchList>
+    </Metadata>
+
+    <!-- Same single-sample scene branch used by the existing 8K template.
+         Resolve the original instruction locally; leave geometry and arena unchanged. -->
+    <Metadata Title="God of War III Remastered" Name="Disable MSAA (1x)"
+        Note="Single-sample scene branch. Other multisampled passes retain their original sample counts. May increase aliasing."
+        Author="erickmendes22" PatchVer="1.0" AppVer="01.02" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x0055a876" Value="9090" Pattern="48 8d 05 ?? ?? ?? ?? 83 38 00 74 1e 41 c7 44 24 7c 00 00 00 00" At="10"/>
+        </PatchList>
+    </Metadata>
+</Patch>

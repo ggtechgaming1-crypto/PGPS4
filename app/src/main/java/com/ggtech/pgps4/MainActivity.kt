@@ -1331,6 +1331,7 @@ private fun Pgps4HomeScreen(
             )
 
             when (activeSection) {
+                "patches" -> PatchesSettingsTab(context = headerCtx)
                 "graphics" -> GraphicsSettingsTab(context = headerCtx)
                 "system" -> AudioSystemSettingsTab(context = headerCtx)
                 "fex" -> {
