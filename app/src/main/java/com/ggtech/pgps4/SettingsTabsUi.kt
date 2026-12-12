@@ -59,11 +59,31 @@ fun Pgps4TabBar(
 fun GraphicsSettingsTab(context: Context) {
     var cfg by remember { mutableStateOf(GameConfigManager.loadConfig(context, "global")) }
     var statusMsg by remember { mutableStateOf("") }
+    var drivers by remember { mutableStateOf(GameConfigManager.listTurnipDrivers(context)) }
+    var activeDriverId by remember { mutableStateOf(GameConfigManager.getActiveTurnipId(context)) }
 
     fun update(newCfg: GameConfig, msg: String = "Saved") {
         cfg = newCfg
         GameConfigManager.saveConfig(context, "global", newCfg)
         statusMsg = msg
+    }
+
+    fun selectSystemVulkan() {
+        context.getSharedPreferences("ggps4_game_configs", Context.MODE_PRIVATE)
+            .edit().putString("active_turnip_id", "").apply()
+        RuntimeEngine.setDriverMode(context, "system")
+        activeDriverId = ""
+        (context as? MainActivity)?.inbuiltRefreshTick?.value =
+            ((context as? MainActivity)?.inbuiltRefreshTick?.value ?: 0) + 1
+        statusMsg = "Driver -> System Vulkan (Adreno Default)"
+    }
+
+    fun selectCustomDriver(entry: TurnipDriverEntry) {
+        GameConfigManager.setActiveTurnipDriver(context, entry)
+        activeDriverId = entry.id
+        (context as? MainActivity)?.inbuiltRefreshTick?.value =
+            ((context as? MainActivity)?.inbuiltRefreshTick?.value ?: 0) + 1
+        statusMsg = "Driver -> ${entry.displayName} (${entry.soFile.name})"
     }
 
     Column(
@@ -95,9 +115,69 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
+                HorizontalDivider()
+                Text(
+                    "Packed & Installed Vulkan Drivers (${drivers.size} custom)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // System Vulkan (Default) Option
+                val isSystemActive = activeDriverId.isBlank()
+                if (isSystemActive) {
+                    Button(
+                        onClick = { selectSystemVulkan() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("✓ System Vulkan (Adreno Default)")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { selectSystemVulkan() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("System Vulkan (Adreno Default)")
+                    }
+                }
+
+                // All packed & imported drivers
+                if (drivers.isEmpty()) {
+                    Text(
+                        "No custom drivers found in runtime pool yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    drivers.forEach { entry ->
+                        val isSelected = activeDriverId == entry.id
+                        if (isSelected) {
+                            Button(
+                                onClick = { selectCustomDriver(entry) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("✓ ${entry.displayName} (${entry.soFile.name})")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { selectCustomDriver(entry) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("${entry.displayName} (${entry.soFile.name})")
+                            }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        drivers = GameConfigManager.listTurnipDrivers(context)
+                        activeDriverId = GameConfigManager.getActiveTurnipId(context)
+                        statusMsg = "Found ${drivers.size} driver(s)"
+                    }) {
+                        Text("Refresh List")
+                    }
                     Button(onClick = { (context as? MainActivity)?.launchTurnipDriverPicker() }) {
-                        Text("Import Turnip / Vulkan Driver")
+                        Text("Import .ZIP")
                     }
                 }
             }
