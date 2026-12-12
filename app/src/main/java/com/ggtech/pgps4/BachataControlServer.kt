@@ -9,6 +9,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 object BachataControlServer {
@@ -17,6 +18,10 @@ object BachataControlServer {
     private var clientSocket: LocalSocket? = null
     private var writer: BufferedWriter? = null
     private var acceptThread: Thread? = null
+    private var logCb: ((String) -> Unit)? = null
+    private val writeExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PGPS4-CtrlTx").apply { isDaemon = true }
+    }
 
     @Volatile var socketPath: String = ""
         private set
@@ -46,6 +51,7 @@ object BachataControlServer {
 
     fun start(baseDir: File, onLog: (String) -> Unit): Pair<String, String> {
         stop()
+        logCb = onLog
         baseDir.mkdirs()
         val token = UUID.randomUUID().toString().replace("-", "").lowercase()
         val sockFile = File(baseDir, "ctrl.sock")
@@ -70,12 +76,7 @@ object BachataControlServer {
                             writer = BufferedWriter(OutputStreamWriter(client.outputStream))
                         }
                         onLog("[PGPS4-CTRL] Controller transport attached ($socketPath)")
-                        synchronized(this) {
-                            try {
-                                writer?.write("BACHATA/1 HELLO version=2 contract=$contractToken\n")
-                                writer?.flush()
-                            } catch (_: Throwable) {}
-                        }
+                        sendRaw("BACHATA/1 HELLO version=2 contract=$contractToken\n")
                         pushSnapshot()
                         val reader = BufferedReader(InputStreamReader(client.inputStream))
                         while (running.get()) {
@@ -96,6 +97,19 @@ object BachataControlServer {
             onLog("[PGPS4-CTRL] Socket start warning: ${t.message}")
         }
         return socketPath to contractToken
+    }
+
+    private fun sendRaw(line: String) {
+        writeExec.execute {
+            synchronized(this) {
+                try {
+                    writer?.write(line)
+                    writer?.flush()
+                } catch (t: Throwable) {
+                    if (running.get()) logCb?.invoke("[PGPS4-CTRL] TX error: ${t.message}")
+                }
+            }
+        }
     }
 
     fun onKeyChange(key: XKeycode, pressed: Boolean) {
@@ -120,25 +134,21 @@ object BachataControlServer {
         var r2 = 0
 
         synchronized(activeKeys) {
-            // D-Pad
             if (XKeycode.KEY_UP in activeKeys) buttons = buttons or BTN_UP
             if (XKeycode.KEY_DOWN in activeKeys) buttons = buttons or BTN_DOWN
             if (XKeycode.KEY_LEFT in activeKeys) buttons = buttons or BTN_LEFT
             if (XKeycode.KEY_RIGHT in activeKeys) buttons = buttons or BTN_RIGHT
 
-            // Left Stick (WASD)
             if (XKeycode.KEY_A in activeKeys) lx = 0
             if (XKeycode.KEY_D in activeKeys) lx = 255
             if (XKeycode.KEY_W in activeKeys) ly = 0
             if (XKeycode.KEY_S in activeKeys) ly = 255
 
-            // Right Stick (IJKL)
             if (XKeycode.KEY_J in activeKeys) rx = 0
             if (XKeycode.KEY_L in activeKeys) rx = 255
             if (XKeycode.KEY_I in activeKeys) ry = 0
             if (XKeycode.KEY_K in activeKeys) ry = 255
 
-            // Exact GGPS4 OnScreenController.kt mapping
             if (XKeycode.KEY_N in activeKeys) buttons = buttons or BTN_CROSS
             if (XKeycode.KEY_B in activeKeys) buttons = buttons or BTN_CIRCLE
             if (XKeycode.KEY_V in activeKeys) buttons = buttons or BTN_SQUARE
@@ -159,13 +169,9 @@ object BachataControlServer {
         if ((buttons and BTN_L2) != 0) l2 = 255
         if ((buttons and BTN_R2) != 0) r2 = 255
 
-        val line = "BACHATA/1 INPUT slot=0 buttons=${buttons.toUInt()} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
-        synchronized(this) {
-            try {
-                writer?.write(line)
-                writer?.flush()
-            } catch (_: Throwable) {}
-        }
+        val hexButtons = "0x" + Integer.toHexString(buttons)
+        val line = "BACHATA/1 INPUT slot=0 buttons=$hexButtons lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
+        sendRaw(line)
     }
 
     fun stop() {
