@@ -67,7 +67,27 @@ jobs:
             "lib/arm64-v8a/libfile_redirect_hook.so" \
             -d app/src/main/jniLibs/arm64-v8a/
           unzip -o -j "$BACHATA_APK" "assets/drivers/turnip-main-27.0-f2ccbe6-bionic.zip" -d app/src/main/assets/drivers/ || true
-          python3 -c 'import pathlib; p=pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_native_runtime.so"); b=p.read_bytes(); old=bytes.fromhex("ff4302d1fd7b06a9"); new=bytes.fromhex("20008052c0035fd6"); assert b.count(old)==1, f"match={b.count(old)}"; p.write_bytes(b.replace(old,new,1)); print("Patched HostIdentityAccepted -> return true")'
+          python3 - << 'PY'
+          import pathlib, struct, subprocess
+          p = pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_native_runtime.so")
+          b = bytearray(p.read_bytes())
+          syms = subprocess.check_output(["nm", "-D", str(p)], text=True).splitlines()
+          hit = next(l for l in syms if "HostIdentityAccepted" in l)
+          vaddr = int(hit.split()[0], 16)
+          e_phoff = struct.unpack_from("<Q", b, 32)[0]
+          e_phentsize, e_phnum = struct.unpack_from("<HH", b, 54)
+          off = None
+          for i in range(e_phnum):
+              pt, _, poff, pva, _, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", b, e_phoff + i * e_phentsize)
+              if pt == 1 and pva <= vaddr < pva + pfsz:
+                  off = poff + (vaddr - pva)
+                  break
+          assert off is not None, f"Could not map vaddr 0x{vaddr:x}"
+          assert b[off:off+8] == bytes.fromhex("ff4302d1fd7b06a9"), f"Unexpected bytes: {b[off:off+8].hex()}"
+          b[off:off+8] = bytes.fromhex("20008052c0035fd6")
+          p.write_bytes(b)
+          print(f"Patched HostIdentityAccepted at file offset 0x{off:x} -> return true")
+          PY
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
           git clone --depth 1 https://github.com/JICA98/bachata-xserver.git /tmp/bachata_x_cpp
