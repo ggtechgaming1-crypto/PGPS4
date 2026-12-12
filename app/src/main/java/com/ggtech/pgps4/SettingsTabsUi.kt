@@ -441,8 +441,7 @@ fun PatchesSettingsTab(context: Context) {
     var patches by remember(refreshTick) { mutableStateOf(XmlPatchManager.loadPatches(context)) }
     var updateStatus by remember(refreshTick) { mutableStateOf(XmlPatchManager.getInstalledUpdateStatus("CUSA01715")) }
     var statusMsg by remember { mutableStateOf("") }
-    var patches by remember { mutableStateOf(XmlPatchManager.loadPatches(context)) }
-    var statusMsg by remember { mutableStateOf("") }
+
 
     Column(
         modifier = Modifier
