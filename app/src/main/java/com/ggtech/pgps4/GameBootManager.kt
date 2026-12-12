@@ -156,30 +156,42 @@ object GameBootManager {
             var vkLabel = "System Adreno Vulkan (Direct Bionic)"
             if (drvMode == "turnip") {
                 try {
-                    val bDir = File(ctx.filesDir, "bionic_turnip").apply { mkdirs() }
-                    var soFile = bDir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.firstOrNull()
-                    if (soFile == null) {
-                        ctx.assets.open("drivers/turnip-main-27.0-f2ccbe6-bionic.zip").use { raw ->
-                            java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw)).use { zis ->
-                                var ze = zis.nextEntry
-                                while (ze != null) {
-                                    if (!ze.isDirectory && ze.name.endsWith(".so")) {
-                                        val out = File(bDir, File(ze.name).name)
-                                        java.io.FileOutputStream(out).use { fos -> zis.copyTo(fos, 65536) }
-                                        soFile = out
-                                        break
+                    val tmpDir = File(ctx.cacheDir, "bionic_vk_tmp").apply { mkdirs() }
+                    val selectedSo = GameConfigManager.getActiveTurnipFile(ctx)
+                    val soFile: File? = if (selectedSo != null && selectedSo.exists() && selectedSo.length() > 1024) {
+                        selectedSo.setExecutable(true, false)
+                        selectedSo
+                    } else {
+                        val bDir = File(ctx.filesDir, "bionic_turnip").apply { mkdirs() }
+                        var fallbackSo = bDir.listFiles()?.firstOrNull { it.name.endsWith(".so") && it.length() > 1024 }
+                        if (fallbackSo == null) {
+                            ctx.assets.open("drivers/turnip-main-27.0-f2ccbe6-bionic.zip").use { raw ->
+                                java.util.zip.ZipInputStream(java.io.BufferedInputStream(raw)).use { zis ->
+                                    var entry = zis.nextEntry
+                                    while (entry != null) {
+                                        if (!entry.isDirectory && entry.name.endsWith(".so")) {
+                                            val out = File(bDir, File(entry.name).name)
+                                            java.io.FileOutputStream(out).use { fos -> zis.copyTo(fos) }
+                                            out.setExecutable(true, false)
+                                            fallbackSo = out
+                                            break
+                                        }
+                                        zis.closeEntry()
+                                        entry = zis.nextEntry
                                     }
-                                    ze = zis.nextEntry
                                 }
                             }
                         }
+                        fallbackSo
                     }
-                    if (soFile != null) {
+
+                    if (soFile != null && soFile.exists()) {
+                        val drvDir = soFile.parentFile!!
                         envList.add("BACHATA_VULKAN_FRONTEND=bionic")
-                        envList.add("BACHATA_VULKAN_DRIVER_DIR=${bDir.absolutePath}")
-                        envList.add("BACHATA_VULKAN_DRIVER_NAME=${soFile!!.name}")
+                        envList.add("BACHATA_VULKAN_DRIVER_DIR=${drvDir.absolutePath}")
+                        envList.add("BACHATA_VULKAN_DRIVER_NAME=${soFile.name}")
                         envList.add("BACHATA_VULKAN_TMPDIR=${tmpDir.absolutePath}")
-                        vkLabel = "Turnip Bionic (${soFile!!.name})"
+                        vkLabel = "Custom Turnip (${drvDir.name}/${soFile.name}, ${soFile.length() / 1024} KB)"
                     }
                 } catch (t: Throwable) {
                     appendBridgeLog("[PGPS4-BIONIC] Turnip Bionic fallback to System Vulkan: ${t.message}")
