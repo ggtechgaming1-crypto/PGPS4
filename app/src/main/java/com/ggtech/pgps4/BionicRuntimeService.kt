@@ -103,8 +103,13 @@ class BionicRuntimeService : Service() {
                     writeLine(logPfd, "[PGPS4-AUDIO] SDLAudioManager init note: ${t.javaClass.simpleName}: ${t.message}")
                 }
                 try {
-                    val sockDir = File(filesDir, "bachata_runtime").apply { mkdirs() }
-                    activeAudioServer = BachataAudioServer(File(sockDir, "audio.sock"))
+                    val alsaEnv = envp.firstOrNull { it.startsWith("BACHATA_ALSA_SOCKET=") }
+                        ?.substringAfter("BACHATA_ALSA_SOCKET=")
+                        ?.trim()
+                        .orEmpty()
+                    val sockFile = if (alsaEnv.isNotEmpty()) File(alsaEnv) else File(File(filesDir, "runtime"), "audio.sock")
+                    sockFile.parentFile?.mkdirs()
+                    activeAudioServer = BachataAudioServer(sockFile)
                     activeAudioServer?.start { msg -> writeLine(logPfd, msg) }
                 } catch (t: Throwable) {
                     writeLine(logPfd, "[PGPS4-AUDIO] ALSA bridge note: ${t.message}")
