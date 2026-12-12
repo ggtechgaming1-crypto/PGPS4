@@ -13,6 +13,8 @@ import android.os.Process
 import android.view.Surface
 import com.bachatas4.android.runtime.device.AdrenoPerformanceBridge
 import com.bachatas4.android.runtime.process.NativeRuntimeBridge
+import org.libsdl.app.SDLActivity
+import org.libsdl.app.SDLAudioManager
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -80,6 +82,7 @@ class BionicRuntimeService : Service() {
         }
         Thread({
             var code = -1
+            var activeAudioServer: BachataAudioServer? = null
             try {
                 if (surface == null || !surface.isValid) {
                     writeLine(logPfd, "[PGPS4-BIONIC] ERROR: Invalid Surface passed to :native_runtime")
@@ -88,6 +91,22 @@ class BionicRuntimeService : Service() {
                 if (!NativeRuntimeBridge.isLoaded()) {
                     writeLine(logPfd, "[PGPS4-BIONIC] ERROR: libbachata_native_runtime.so load failed: ${NativeRuntimeBridge.getLoadError()}")
                     return@Thread
+                }
+                                try {
+                    SDLActivity.setContext(applicationContext)
+                    SDLAudioManager.setContext(applicationContext)
+                    SDLAudioManager.initialize()
+                    SDLAudioManager.nativeSetupJNI()
+                    writeLine(logPfd, "[PGPS4-AUDIO] SDLAudioManager JNI ready (AAudio/OpenSLES)")
+                } catch (t: Throwable) {
+                    writeLine(logPfd, "[PGPS4-AUDIO] SDLAudioManager init note: ${t.javaClass.simpleName}: ${t.message}")
+                }
+                try {
+                    val sockDir = File(filesDir, "bachata_runtime").apply { mkdirs() }
+                    activeAudioServer = BachataAudioServer(File(sockDir, "audio.sock"))
+                    activeAudioServer?.start { msg -> writeLine(logPfd, msg) }
+                } catch (t: Throwable) {
+                    writeLine(logPfd, "[PGPS4-AUDIO] ALSA bridge note: ${t.message}")
                 }
                 val turboMsg = AdrenoPerformanceBridge.enableTurboSafe()
                 writeLine(logPfd, "[PGPS4-BIONIC] :native_runtime PID=${Process.myPid()} | $turboMsg")
@@ -101,6 +120,8 @@ class BionicRuntimeService : Service() {
             } catch (t: Throwable) {
                 writeLine(logPfd, "[PGPS4-BIONIC] EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
             } finally {
+                try { activeAudioServer?.stop() } catch (_: Throwable) {}
+                try { SDLAudioManager.release(applicationContext) } catch (_: Throwable) {}
                 running.set(false)
                 try { logPfd?.close() } catch (_: Throwable) {}
                 try { surface?.release() } catch (_: Throwable) {}

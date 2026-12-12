@@ -148,6 +148,8 @@ object GameBootManager {
                 "TMPDIR=${tmpDir.absolutePath}",
                 "BACHATA_DISPLAY_REFRESH_MILLIHZ=60000",
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
+                "SDL_AUDIODRIVER=aaudio,openslES",
+                "BACHATA_ALSA_SOCKET=${File(runtimeRoot, "audio.sock").absolutePath}",
                 "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
                 "MESA_SHADER_CACHE_MAX_SIZE=2G"
             )

@@ -158,6 +158,7 @@ object GameConfigManager {
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
                 txt = replaceToml(txt, "logType", "\"${cfg.logType}\"")
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
+        txt = replaceToml(txt, "volumeSlider", "100")
                 file.writeText(txt)
             } catch (_: Exception) {
             }

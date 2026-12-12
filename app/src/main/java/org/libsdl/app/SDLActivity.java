@@ -1,6 +1,9 @@
 package org.libsdl.app;
 
 public class SDLActivity {
+    protected static android.content.Context mContext;
+    public static void setContext(android.content.Context context) { mContext = context; }
+    public static android.content.Context getContext() { return mContext; }
     public static native void nativeAddTouch(int a0, java.lang.String a1);
     public static native boolean nativeAllowRecreateActivity();
     public static native int nativeCheckSDLThreadCounter();
