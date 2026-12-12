@@ -1,0 +1,326 @@
+package com.ggtech.pgps4
+
+import android.content.Context
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun Pgps4TabBar(
+    activeSection: String,
+    gamesCount: Int,
+    padsCount: Int,
+    onChangeSection: (String) -> Unit
+) {
+    val tabs = listOf(
+        "games" to "Games ($gamesCount)",
+        "graphics" to "Graphics",
+        "system" to "Audio/Sys",
+        "fex" to "FEX/VFS",
+        "pad" to "Controls ($padsCount)",
+        "gpu" to "GPU Test",
+        "logs" to "Logs"
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        tabs.forEach { (id, label) ->
+            val selected = activeSection == id
+            if (selected) {
+                Button(
+                    onClick = { onChangeSection(id) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(label, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { onChangeSection(id) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(label)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GraphicsSettingsTab(context: Context) {
+    var cfg by remember { mutableStateOf(GameConfigManager.loadConfig(context, "global")) }
+    var statusMsg by remember { mutableStateOf("") }
+
+    fun update(newCfg: GameConfig, msg: String = "Saved") {
+        cfg = newCfg
+        GameConfigManager.saveConfig(context, "global", newCfg)
+        statusMsg = msg
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Display & Driver Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Display & Vulkan Driver", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                Text("Resolution: ${cfg.resLabel}", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val resLabels = listOf("540p", "720p", "900p", "1080p")
+                    resLabels.forEach { res ->
+                        if (cfg.resLabel == res) {
+                            Button(onClick = { update(cfg.copy(resLabel = res), "Resolution -> $res") }) { Text(res) }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(resLabel = res), "Resolution -> $res") }) { Text(res) }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { (context as? MainActivity)?.launchTurnipDriverPicker() }) {
+                        Text("Import Turnip / Vulkan Driver")
+                    }
+                }
+            }
+        }
+
+        // 2. GPU Accuracy & Glitch Fixes Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("GPU Accuracy & Glitch Fixes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                SettingSwitchRow(
+                    title = "GPU Readbacks",
+                    subtitle = "Fixes invisible characters & lighting in God of War III",
+                    checked = cfg.readbacks,
+                    onCheckedChange = { update(cfg.copy(readbacks = it), "Readbacks: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "Copy GPU Buffers",
+                    subtitle = "Syncs GPU vertex/texture buffers (reduces grey blocks)",
+                    checked = cfg.copyGPUBuffers,
+                    onCheckedChange = { update(cfg.copy(copyGPUBuffers = it), "Copy GPU Buffers: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "Null GPU (Debug)",
+                    subtitle = "Disables rendering to test CPU/boot speed only",
+                    checked = cfg.nullGpu,
+                    onCheckedChange = { update(cfg.copy(nullGpu = it), "Null GPU: ${if (it) "ON" else "OFF"}") }
+                )
+
+                Text("VBlank Divider: ${cfg.vblankDivider}x", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 4).forEach { div ->
+                        if (cfg.vblankDivider == div) {
+                            Button(onClick = { update(cfg.copy(vblankDivider = div), "VBlank -> ${div}x") }) { Text("${div}x") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(vblankDivider = div), "VBlank -> ${div}x") }) { Text("${div}x") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Game Patches & Presets Card
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Game Patches & Presets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                SettingSwitchRow(
+                    title = "60 FPS Patch",
+                    subtitle = "Unlock framerate where supported",
+                    checked = cfg.patch60Fps,
+                    onCheckedChange = { update(cfg.copy(patch60Fps = it)) }
+                )
+                SettingSwitchRow(
+                    title = "Disable Motion Blur",
+                    subtitle = "Cleaner visuals & slightly better performance",
+                    checked = cfg.patchNoMotionBlur,
+                    onCheckedChange = { update(cfg.copy(patchNoMotionBlur = it)) }
+                )
+                SettingSwitchRow(
+                    title = "Skip Intro Videos",
+                    subtitle = "Faster boot to main menu",
+                    checked = cfg.patchSkipIntro,
+                    onCheckedChange = { update(cfg.copy(patchSkipIntro = it)) }
+                )
+
+                Button(
+                    onClick = {
+                        val gowCfg = cfg.copy(
+                            resLabel = "720p",
+                            readbacks = true,
+                            copyGPUBuffers = true,
+                            nullGpu = false,
+                            vblankDivider = 1,
+                            patch60Fps = true,
+                            patchNoMotionBlur = true
+                        )
+                        update(gowCfg, "Applied God of War III Glitch-Fix Preset")
+                    }
+                ) {
+                    Text("Apply God of War III Glitch-Fix Preset")
+                }
+            }
+        }
+
+        if (statusMsg.isNotEmpty()) {
+            Text(text = "Status: $statusMsg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+fun AudioSystemSettingsTab(context: Context) {
+    var cfg by remember { mutableStateOf(GameConfigManager.loadConfig(context, "global")) }
+    var statusMsg by remember { mutableStateOf("") }
+
+    fun update(newCfg: GameConfig, msg: String = "Saved") {
+        cfg = newCfg
+        GameConfigManager.saveConfig(context, "global", newCfg)
+        statusMsg = msg
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Audio Settings
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Audio Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Backend: ${cfg.audioBackend}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("SDL", "OpenAL", "None").forEach { backend ->
+                        if (cfg.audioBackend == backend) {
+                            Button(onClick = { update(cfg.copy(audioBackend = backend), "Audio -> $backend") }) { Text(backend) }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(audioBackend = backend), "Audio -> $backend") }) { Text(backend) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. System & Runtime Settings
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("System & Runtime", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                Text("Runtime Mode: ${cfg.runtimeMode}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("GLIBC", "BIONIC").forEach { mode ->
+                        if (cfg.runtimeMode == mode) {
+                            Button(onClick = { update(cfg.copy(runtimeMode = mode), "Runtime -> $mode") }) { Text(mode) }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(runtimeMode = mode), "Runtime -> $mode") }) { Text(mode) }
+                        }
+                    }
+                }
+
+                SettingSwitchRow(
+                    title = "PS4 DevKit Mode",
+                    subtitle = "Spoof DevKit console environment",
+                    checked = cfg.isDevKit,
+                    onCheckedChange = { update(cfg.copy(isDevKit = it)) }
+                )
+
+                Text("Log Mode: ${cfg.logType}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("sync", "async").forEach { lt ->
+                        if (cfg.logType == lt) {
+                            Button(onClick = { update(cfg.copy(logType = lt), "Log -> $lt") }) { Text(lt.uppercase()) }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(logType = lt), "Log -> $lt") }) { Text(lt.uppercase()) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Box64 / JIT Tuning
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("CPU / JIT Tuning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "BigBlock: ${cfg.box64BigBlock} | StrongMem: ${cfg.box64StrongMem} | SafeFlags: ${cfg.box64SafeFlags} | Forward: ${cfg.box64Forward}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(onClick = { update(cfg.copy(box64BigBlock = (cfg.box64BigBlock + 1) % 4)) }) {
+                        Text("BigBlock: ${cfg.box64BigBlock}")
+                    }
+                    OutlinedButton(onClick = { update(cfg.copy(box64StrongMem = (cfg.box64StrongMem + 1) % 4)) }) {
+                        Text("StrongMem: ${cfg.box64StrongMem}")
+                    }
+                    OutlinedButton(onClick = { update(cfg.copy(box64SafeFlags = (cfg.box64SafeFlags + 1) % 3)) }) {
+                        Text("SafeFlags: ${cfg.box64SafeFlags}")
+                    }
+                }
+            }
+        }
+
+        if (statusMsg.isNotEmpty()) {
+            Text(text = "Status: $statusMsg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

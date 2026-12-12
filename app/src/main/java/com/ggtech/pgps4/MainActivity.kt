@@ -1323,18 +1323,16 @@ private fun Pgps4HomeScreen(
             Text(text = inbuiltSummary, style = MaterialTheme.typography.bodySmall)
             Text(text = vfsState?.summaryLine() ?: "VFS:Pending", style = MaterialTheme.typography.bodySmall)
 
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(onClick = { onChangeSection("games") }) { Text("Games (${pkgItems.size + unpackedGames.size})") }
-                Button(onClick = { onChangeSection("fex") }) { Text("FEX/VFS") }
-                Button(onClick = { onChangeSection("gpu") }) { Text("GPU/Audio") }
-                Button(onClick = { onChangeSection("pad") }) { Text("Pad (${controllerState.connectedGamepads.size})") }
-                Button(onClick = { onChangeSection("logs") }) { Text("Logs") }
-            }
+            Pgps4TabBar(
+                activeSection = activeSection,
+                gamesCount = pkgItems.size + unpackedGames.size,
+                padsCount = controllerState.connectedGamepads.size,
+                onChangeSection = onChangeSection
+            )
 
             when (activeSection) {
+                "graphics" -> GraphicsSettingsTab(context = headerCtx)
+                "system" -> AudioSystemSettingsTab(context = headerCtx)
                 "fex" -> {
                     val curThreads = runtimeState?.configuredThreads ?: 4
                     val curTso = runtimeState?.tsoEnabled ?: true
