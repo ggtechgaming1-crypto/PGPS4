@@ -191,6 +191,65 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+
+    private val updatePatchZipPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            Thread {
+                val rawName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                } ?: "CUSA01715-patch.zip"
+                val res = try {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?.let { bytes -> XmlPatchManager.installGameUpdateZip(applicationContext, bytes, rawName) }
+                        ?: Result.failure(IllegalStateException("Cannot open update zip"))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                runOnUiThread {
+                    inbuiltRefreshTick.value++
+                    res.fold(
+                        onSuccess = { msg -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show() },
+                        onFailure = { err -> Toast.makeText(this, "Update patch failed: ${err.message}", Toast.LENGTH_LONG).show() }
+                    )
+                }
+            }.start()
+        }
+    }
+
+    private val customXmlPatchPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            Thread {
+                val rawName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                } ?: "custom_patch.xml"
+                val res = try {
+                    contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?.let { bytes -> XmlPatchManager.importCustomXml(applicationContext, bytes, rawName) }
+                        ?: Result.failure(IllegalStateException("Cannot open XML patch"))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                runOnUiThread {
+                    inbuiltRefreshTick.value++
+                    res.fold(
+                        onSuccess = { list -> Toast.makeText(this, "Loaded ${list.size} XML patches ($rawName)", Toast.LENGTH_LONG).show() },
+                        onFailure = { err -> Toast.makeText(this, "XML patch failed: ${err.message}", Toast.LENGTH_LONG).show() }
+                    )
+                }
+            }.start()
+        }
+    }
+
+    fun launchUpdatePatchZipPicker() {
+        updatePatchZipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+    }
+
+    fun launchCustomXmlPatchPicker() {
+        customXmlPatchPickerLauncher.launch(arrayOf("text/xml", "application/xml", "application/octet-stream", "*/*"))
+    }
+
     fun launchTurnipDriverPicker() {
         turnipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
     }

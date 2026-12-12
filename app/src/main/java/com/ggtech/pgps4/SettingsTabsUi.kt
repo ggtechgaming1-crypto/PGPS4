@@ -409,6 +409,11 @@ private fun SettingSwitchRow(
 
 @Composable
 fun PatchesSettingsTab(context: Context) {
+    val mainAct = context as? MainActivity
+    val refreshTick = mainAct?.inbuiltRefreshTick?.value ?: 0
+    var patches by remember(refreshTick) { mutableStateOf(XmlPatchManager.loadPatches(context)) }
+    var updateStatus by remember(refreshTick) { mutableStateOf(XmlPatchManager.getInstalledUpdateStatus("CUSA01715")) }
+    var statusMsg by remember { mutableStateOf("") }
     var patches by remember { mutableStateOf(XmlPatchManager.loadPatches(context)) }
     var statusMsg by remember { mutableStateOf("") }
 
@@ -433,6 +438,25 @@ fun PatchesSettingsTab(context: Context) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    updateStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { mainAct?.launchUpdatePatchZipPicker() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Upload Update (.ZIP)")
+                    }
+                    OutlinedButton(
+                        onClick = { mainAct?.launchCustomXmlPatchPicker() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Upload Patch (.XML)")
+                    }
+                }
                 Button(
                     onClick = {
                         patches = XmlPatchManager.applyRecommendedPreset(context)
