@@ -145,8 +145,7 @@ object BachataControlServer {
         if ((buttons and BTN_L2) != 0) l2 = 255
         if ((buttons and BTN_R2) != 0) r2 = 255
 
-        val line = "BACHATA/1 INPUT slot=0 seq=${seq.getAndIncrement()} buttons=${Integer.toHexString(buttons)} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0
-"
+        val line = "BACHATA/1 INPUT slot=0 seq=${seq.getAndIncrement()} buttons=${Integer.toHexString(buttons)} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
         synchronized(this) {
             try {
                 writer?.write(line)

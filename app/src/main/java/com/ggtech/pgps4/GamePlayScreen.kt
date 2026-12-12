@@ -164,6 +164,24 @@ fun GamePlayScreen(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) { Text(if (showControls) "Hide Pad" else "Pad", fontSize = 11.sp) }
                 if (showControls) {
+                    Button(
+                        onClick = { isEditMode = !isEditMode },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) { Text(if (isEditMode) "Done Edit" else "Edit Pad", fontSize = 11.sp) }
+                }
+                    Button(
+                        onClick = onExitClick,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text("Exit", fontSize = 11.sp) }
+                }
+            }
+
+
+
+            // Ergonomic Landscape DualShock 4 Overlay
+            if (showControls) {
                 BachataOnScreenController(
                     config = ControllerConfig(),
                     isEditMode = isEditMode,
@@ -174,7 +192,6 @@ fun GamePlayScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-
             // Toggleable Live Boot / HLE Log Drawer (rendered above touch controls with 1-tap Copy)
             if (showLogPanel) {
                 val ctx = LocalContext.current

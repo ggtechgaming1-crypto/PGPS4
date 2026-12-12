@@ -38,15 +38,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
 enum class XKeycode {
     KEY_A, KEY_B, KEY_C, KEY_D, KEY_DOWN, KEY_E, KEY_ENTER, KEY_F12,
     KEY_I, KEY_J, KEY_K, KEY_L, KEY_LEFT, KEY_M, KEY_N, KEY_O, KEY_Q,
     KEY_RIGHT, KEY_S, KEY_SPACE, KEY_U, KEY_UP, KEY_V, KEY_W, KEY_X
 }
-import org.json.JSONArray
-import org.json.JSONObject
-import kotlin.math.hypot
-import kotlin.math.roundToInt
+
 
 data class ControllerConfig(
     val enabled: Boolean = true,
