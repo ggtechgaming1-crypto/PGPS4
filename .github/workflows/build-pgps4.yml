@@ -73,35 +73,66 @@ jobs:
           b = bytearray(p.read_bytes())
           syms = subprocess.check_output(["nm", "-D", str(p)], text=True).splitlines()
 
+          e_phoff = struct.unpack_from("<Q", b, 32)[0]
+          e_phentsize, e_phnum = struct.unpack_from("<HH", b, 54)
+          segs = []
+          for i in range(e_phnum):
+              pt, pf, poff, pva, _, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", b, e_phoff + i * e_phentsize)
+              if pt == 1:
+                  segs.append((pf, poff, pva, pfsz))
+
           def va_to_off(va):
-              e_phoff = struct.unpack_from("<Q", b, 32)[0]
-              e_phentsize, e_phnum = struct.unpack_from("<HH", b, 54)
-              for i in range(e_phnum):
-                  pt, _, poff, pva, _, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", b, e_phoff + i * e_phentsize)
-                  if pt == 1 and pva <= va < pva + pfsz:
+              for _, poff, pva, pfsz in segs:
+                  if pva <= va < pva + pfsz:
                       return poff + (va - pva)
               raise RuntimeError(f"Cannot map vaddr 0x{va:x}")
 
           ret_true = bytes.fromhex("20008052c0035fd6")  # mov w0, #1; ret
           ret_void = bytes.fromhex("c0035fd6")          # ret
 
-          # 1. HostIdentityAccepted -> return true
-          h_va = int(next(l for l in syms if "HostIdentityAccepted" in l).split()[0], 16)
-          h_off = va_to_off(h_va)
-          b[h_off:h_off+8] = ret_true
+          # 1. Patch HostIdentityAccepted & IsAllowedOfficialHost -> return true
+          for sym_name in ("HostIdentityAccepted", "IsAllowedOfficialHost"):
+              va = int(next(l for l in syms if sym_name in l).split()[0], 16)
+              off = va_to_off(va)
+              b[off:off+8] = ret_true
 
-          # 2. Enforcer right after HostIdentityAccepted (+0x1cc) -> immediate ret
-          enf_off = va_to_off(h_va + 0x1cc)
-          assert b[enf_off:enf_off+4] == bytes.fromhex("ff4301d1"), f"Unexpected enforcer bytes: {b[enf_off:enf_off+4].hex()}"
-          b[enf_off:enf_off+4] = ret_void
+          # 2. Find ALL ADRP+ADD references to "host identity check failed" and patch every enforcer prologue -> ret
+          str_off = b.find(b"host identity check failed")
+          assert str_off != -1, "String not found"
+          str_va = next(pva + (str_off - poff) for _, poff, pva, pfsz in segs if poff <= str_off < poff + pfsz)
+          target_page, target_lo = str_va & ~0xFFF, str_va & 0xFFF
 
-          # 3. IsAllowedOfficialHost -> return true
-          o_va = int(next(l for l in syms if "IsAllowedOfficialHost" in l).split()[0], 16)
-          o_off = va_to_off(o_va)
-          b[o_off:o_off+8] = ret_true
+          prologue = bytes.fromhex("ff4301d1fd7b03a9")  # sub sp, sp, #0x50; stp x29, x30, [sp, #0x30]
+          patched = 0
+          for pf, poff, pva, pfsz in segs:
+              if not (pf & 1):
+                  continue
+              for off in range(poff, poff + pfsz - 8, 4):
+                  insn = struct.unpack_from("<I", b, off)[0]
+                  if (insn & 0x9F000000) != 0x90000000:
+                      continue
+                  pc = pva + (off - poff)
+                  imm = (((insn >> 5) & 0x7FFFF) << 2) | ((insn >> 29) & 0x3)
+                  if imm & (1 << 20):
+                      imm -= (1 << 21)
+                  if ((pc & ~0xFFF) + (imm << 12)) != target_page:
+                      continue
+                  rd = insn & 0x1F
+                  hit = False
+                  for k in range(1, 7):
+                      nxt = struct.unpack_from("<I", b, off + k * 4)[0]
+                      if (nxt & 0xFFC00000) == 0x91000000 and ((nxt >> 5) & 0x1F) == rd and ((nxt >> 10) & 0xFFF) == target_lo:
+                          hit = True
+                          break
+                  if hit:
+                      pro_off = b.rfind(prologue, max(poff, off - 0x120), off)
+                      assert pro_off != -1, f"Prologue not found before 0x{off:x}"
+                      b[pro_off:pro_off+4] = ret_void
+                      patched += 1
 
+          assert patched >= 11, f"Expected >=11 enforcers patched, got {patched}"
           p.write_bytes(b)
-          print(f"Patched HostIdentityAccepted (0x{h_off:x}), Enforcer (0x{enf_off:x}), IsAllowedOfficialHost (0x{o_off:x})")
+          print(f"SUCCESS: Patched HostIdentityAccepted, IsAllowedOfficialHost, and all {patched} enforcer copies!")
           PY
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
