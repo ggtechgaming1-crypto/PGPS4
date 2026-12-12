@@ -50,7 +50,7 @@ object BachataControlServer {
     fun start(baseDir: File, onLog: (String) -> Unit): Pair<String, String> {
         stop()
         baseDir.mkdirs()
-        val token = UUID.randomUUID().toString().replace("-", "").take(16)
+        val token = UUID.randomUUID().toString().replace("-", "").lowercase()
         val sockFile = File(baseDir, "ctrl.sock")
         if (sockFile.exists()) sockFile.delete()
         socketPath = sockFile.absolutePath
