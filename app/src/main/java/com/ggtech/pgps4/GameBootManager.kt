@@ -187,11 +187,21 @@ object GameBootManager {
 
                     if (soFile != null && soFile.exists()) {
                         val drvDir = soFile.parentFile!!
+                        val drvDirSlash = drvDir.absolutePath.trimEnd('/') + "/"
+                        val tmpDirSlash = tmpDir.absolutePath.trimEnd('/') + "/"
+                        val loadMech = GameConfigManager.getVulkanLoadMechanism(ctx)
+                        val sha256 = GameConfigManager.sha256Hex(soFile)
                         envList.add("BACHATA_VULKAN_FRONTEND=bionic")
-                        envList.add("BACHATA_VULKAN_DRIVER_DIR=${drvDir.absolutePath}")
+                        envList.add("BACHATA_VULKAN_DRIVER_DIR=$drvDirSlash")
                         envList.add("BACHATA_VULKAN_DRIVER_NAME=${soFile.name}")
-                        envList.add("BACHATA_VULKAN_TMPDIR=${tmpDir.absolutePath}")
-                        vkLabel = "Custom Turnip (${drvDir.name}/${soFile.name}, ${soFile.length() / 1024} KB)"
+                        envList.add("BACHATA_VULKAN_TMPDIR=$tmpDirSlash")
+                        if (sha256.isNotEmpty()) {
+                            envList.add("BACHATA_VULKAN_LIBRARY_SHA256=$sha256")
+                        }
+                        if (loadMech == "direct-icd") {
+                            envList.add("BACHATA_VULKAN_LOAD_MECHANISM=direct-icd")
+                        }
+                        vkLabel = "Custom Turnip [$loadMech] (${drvDir.name}/${soFile.name}, ${soFile.length() / 1024} KB)"
                     }
                 } catch (t: Throwable) {
                     appendBridgeLog("[PGPS4-BIONIC] Turnip Bionic fallback to System Vulkan: ${t.message}")

@@ -268,4 +268,33 @@ object GameConfigManager {
         File(dir, "name.txt").writeText(cleanName)
         TurnipDriverEntry(id, cleanName, soFile)
     }
+
+    fun getVulkanLoadMechanism(context: Context): String {
+        return context.getSharedPreferences("pgps4_vk_loader", Context.MODE_PRIVATE)
+            .getString("load_mechanism", "adrenotools") ?: "adrenotools"
+    }
+
+    fun setVulkanLoadMechanism(context: Context, mode: String) {
+        val clean = if (mode == "direct-icd") "direct-icd" else "adrenotools"
+        context.getSharedPreferences("pgps4_vk_loader", Context.MODE_PRIVATE)
+            .edit().putString("load_mechanism", clean).apply()
+    }
+
+    fun sha256Hex(file: File): String {
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            java.io.FileInputStream(file).use { fis ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
 }

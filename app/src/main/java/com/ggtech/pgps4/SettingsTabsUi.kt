@@ -122,6 +122,33 @@ fun GraphicsSettingsTab(context: Context) {
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
+                var vkLoaderMode by remember { mutableStateOf(GameConfigManager.getVulkanLoadMechanism(context)) }
+                Text(
+                    "Driver Loader: ${if (vkLoaderMode == "direct-icd") "Direct-ICD (Bionic, No Hook)" else "AdrenoTools (Trailing / Fix)"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (vkLoaderMode == "adrenotools") {
+                        Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("✓ AdrenoTools") }
+                        OutlinedButton(
+                            onClick = {
+                                GameConfigManager.setVulkanLoadMechanism(context, "direct-icd")
+                                vkLoaderMode = "direct-icd"
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Direct-ICD") }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                GameConfigManager.setVulkanLoadMechanism(context, "adrenotools")
+                                vkLoaderMode = "adrenotools"
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("AdrenoTools") }
+                        Button(onClick = {}, modifier = Modifier.weight(1f)) { Text("✓ Direct-ICD") }
+                    }
+                }
 
                 // System Vulkan (Default) Option
                 val isSystemActive = activeDriverId.isBlank()
