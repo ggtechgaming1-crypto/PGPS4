@@ -1,0 +1,171 @@
+package com.ggtech.pgps4
+
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+object BachataControlServer {
+    private val running = AtomicBoolean(false)
+    private var serverSocket: LocalServerSocket? = null
+    private var clientSocket: LocalSocket? = null
+    private var writer: BufferedWriter? = null
+    private var acceptThread: Thread? = null
+    private val seq = AtomicLong(1)
+
+    @Volatile var socketPath: String = ""
+        private set
+    @Volatile var contractToken: String = ""
+        private set
+
+    // Current virtual controller state
+    private val activeKeys = mutableSetOf<XKeycode>()
+    @Volatile private var extraMask: Int = 0
+
+    // PS4 OrbisPad button bitmasks
+    private const val BTN_L3       = 0x00000002
+    private const val BTN_R3       = 0x00000004
+    private const val BTN_OPTIONS  = 0x00000008
+    private const val BTN_UP       = 0x00000010
+    private const val BTN_RIGHT    = 0x00000020
+    private const val BTN_DOWN     = 0x00000040
+    private const val BTN_LEFT     = 0x00000080
+    private const val BTN_L2       = 0x00000100
+    private const val BTN_R2       = 0x00000200
+    private const val BTN_L1       = 0x00000400
+    private const val BTN_R1       = 0x00000800
+    private const val BTN_TRIANGLE = 0x00001000
+    private const val BTN_CIRCLE   = 0x00002000
+    private const val BTN_CROSS    = 0x00004000
+    private const val BTN_SQUARE   = 0x00008000
+    private const val BTN_TOUCHPAD = 0x00100000
+
+    fun start(baseDir: File, onLog: (String) -> Unit): Pair<String, String> {
+        stop()
+        val token = UUID.randomUUID().toString().replace("-", "").take(16)
+        val abstractName = "pgps4_bachata_${android.os.Process.myPid()}_${System.currentTimeMillis() % 10000}"
+        socketPath = "@$abstractName"
+        contractToken = token
+        running.set(true)
+
+        try {
+            val srv = LocalServerSocket(abstractName)
+            serverSocket = srv
+            acceptThread = Thread({
+                while (running.get()) {
+                    try {
+                        val client = srv.accept() ?: break
+                        synchronized(this) {
+                            try { clientSocket?.close() } catch (_: Throwable) {}
+                            clientSocket = client
+                            writer = BufferedWriter(OutputStreamWriter(client.outputStream))
+                        }
+                        onLog("[PGPS4-CTRL] Controller transport attached ($socketPath)")
+                        // Send initial neutral snapshot
+                        pushSnapshot()
+                        val reader = BufferedReader(InputStreamReader(client.inputStream))
+                        while (running.get()) {
+                            val line = reader.readLine() ?: break
+                            if (line.startsWith("BACHATA/1 HELLO")) {
+                                pushSnapshot()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        if (running.get()) Thread.sleep(100)
+                    }
+                }
+            }, "PGPS4-CtrlSrv").apply { isDaemon = true; start() }
+        } catch (t: Throwable) {
+            onLog("[PGPS4-CTRL] Socket start warning: ${t.message}")
+        }
+        return socketPath to contractToken
+    }
+
+    fun onKeyChange(key: XKeycode, pressed: Boolean) {
+        synchronized(activeKeys) {
+            if (pressed) activeKeys.add(key) else activeKeys.remove(key)
+        }
+        pushSnapshot()
+    }
+
+    fun onMaskChange(mask: Int, pressed: Boolean) {
+        extraMask = if (pressed) (extraMask or mask) else (extraMask and mask.inv())
+        pushSnapshot()
+    }
+
+    private fun pushSnapshot() {
+        var buttons = extraMask
+        var lx = 128
+        var ly = 128
+        var rx = 128
+        var ry = 128
+        var l2 = 0
+        var r2 = 0
+
+        synchronized(activeKeys) {
+            // D-Pad
+            if (XKeycode.KEY_UP in activeKeys) buttons = buttons or BTN_UP
+            if (XKeycode.KEY_DOWN in activeKeys) buttons = buttons or BTN_DOWN
+            if (XKeycode.KEY_LEFT in activeKeys) buttons = buttons or BTN_LEFT
+            if (XKeycode.KEY_RIGHT in activeKeys) buttons = buttons or BTN_RIGHT
+
+            // Left Stick (WASD)
+            if (XKeycode.KEY_A in activeKeys) lx = 0
+            if (XKeycode.KEY_D in activeKeys) lx = 255
+            if (XKeycode.KEY_W in activeKeys) ly = 0
+            if (XKeycode.KEY_S in activeKeys) ly = 255
+
+            // Right Stick (IJKL)
+            if (XKeycode.KEY_J in activeKeys) rx = 0
+            if (XKeycode.KEY_L in activeKeys) rx = 255
+            if (XKeycode.KEY_I in activeKeys) ry = 0
+            if (XKeycode.KEY_K in activeKeys) ry = 255
+
+            // Face buttons & shoulders (GGPS4 OnScreenController mapping)
+            if (XKeycode.KEY_ENTER in activeKeys || XKeycode.KEY_SPACE in activeKeys) buttons = buttons or BTN_CROSS
+            if (XKeycode.KEY_B in activeKeys || XKeycode.KEY_X in activeKeys) buttons = buttons or BTN_CIRCLE
+            if (XKeycode.KEY_E in activeKeys || XKeycode.KEY_V in activeKeys) buttons = buttons or BTN_SQUARE
+            if (XKeycode.KEY_C in activeKeys || XKeycode.KEY_N in activeKeys) buttons = buttons or BTN_TRIANGLE
+
+            if (XKeycode.KEY_Q in activeKeys) buttons = buttons or BTN_L1
+            if (XKeycode.KEY_U in activeKeys) buttons = buttons or BTN_R1
+            if (XKeycode.KEY_O in activeKeys) { buttons = buttons or BTN_L2; l2 = 255 }
+            if (XKeycode.KEY_M in activeKeys) { buttons = buttons or BTN_R2; r2 = 255 }
+
+            if (XKeycode.KEY_F12 in activeKeys) buttons = buttons or BTN_OPTIONS
+        }
+
+        if ((buttons and BTN_L2) != 0) l2 = 255
+        if ((buttons and BTN_R2) != 0) r2 = 255
+
+        val line = "BACHATA/1 INPUT slot=0 seq=${seq.getAndIncrement()} buttons=${Integer.toHexString(buttons)} lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0
+"
+        synchronized(this) {
+            try {
+                writer?.write(line)
+                writer?.flush()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        synchronized(activeKeys) { activeKeys.clear() }
+        extraMask = 0
+        synchronized(this) {
+            try { writer?.close() } catch (_: Throwable) {}
+            try { clientSocket?.close() } catch (_: Throwable) {}
+            try { serverSocket?.close() } catch (_: Throwable) {}
+            writer = null
+            clientSocket = null
+            serverSocket = null
+        }
+    }
+}

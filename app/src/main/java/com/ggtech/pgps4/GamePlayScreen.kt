@@ -76,6 +76,7 @@ fun GamePlayScreen(
     onExitClick: () -> Unit
 ) {
     var showControls by remember { mutableStateOf(true) }
+    var isEditMode by remember { mutableStateOf(false) }
     var showLogPanel by remember { mutableStateOf(false) }
 
     Box(
@@ -162,88 +163,18 @@ fun GamePlayScreen(
                         modifier = Modifier.height(30.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) { Text(if (showControls) "Hide Pad" else "Pad", fontSize = 11.sp) }
-                    Button(
-                        onClick = onExitClick,
-                        modifier = Modifier.height(30.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                    ) { Text("Exit", fontSize = 11.sp) }
-                }
+                if (showControls) {
+                BachataOnScreenController(
+                    config = ControllerConfig(),
+                    isEditMode = isEditMode,
+                    onExitEditMode = { isEditMode = false },
+                    onKeyChange = { key, pressed ->
+                        BachataControlServer.onKeyChange(key, pressed)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-
-
-            // Ergonomic Landscape DualShock 4 Overlay
-            if (showControls) {
-                // Left Cluster: L2/L1 + D-Pad
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 14.dp, bottom = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Ds4TouchButton("L2", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.L2, it) }
-                        Ds4TouchButton("L1", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.L1, it) }
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Ds4TouchButton("UP", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_UP, it) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Ds4TouchButton("LT", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_LEFT, it) }
-                            Spacer(modifier = Modifier.width(22.dp))
-                            Ds4TouchButton("RT", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_RIGHT, it) }
-                        }
-                        Ds4TouchButton("DN", width = 46.dp, height = 40.dp) { onTouchMaskChange(OrbisTouchMasks.D_DOWN, it) }
-                    }
-                }
-
-                // Bottom-Center: Share & Options
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Ds4TouchButton("SHR", width = 50.dp, height = 30.dp) { onTouchMaskChange(OrbisTouchMasks.SHARE, it) }
-                    Ds4TouchButton("OPT", width = 50.dp, height = 30.dp) { onTouchMaskChange(OrbisTouchMasks.OPTIONS, it) }
-                }
-
-                // Right Cluster: R1/R2 + PS4 Face Buttons
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Ds4TouchButton("R1", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.R1, it) }
-                        Ds4TouchButton("R2", width = 52.dp, height = 32.dp) { onTouchMaskChange(OrbisTouchMasks.R2, it) }
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Ds4TouchButton("△", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFF2ED573)) {
-                            onTouchMaskChange(OrbisTouchMasks.TRIANGLE, it)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-                            Ds4TouchButton("□", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFFFF6B9D)) {
-                                onTouchMaskChange(OrbisTouchMasks.SQUARE, it)
-                            }
-                            Ds4TouchButton("○", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFFFF4757)) {
-                                onTouchMaskChange(OrbisTouchMasks.CIRCLE, it)
-                            }
-                        }
-                        Ds4TouchButton("✕", width = 46.dp, height = 46.dp, circle = true, accent = Color(0xFF3B82F6)) {
-                            onTouchMaskChange(OrbisTouchMasks.CROSS, it)
-                        }
-                    }
-                }
-            }
             // Toggleable Live Boot / HLE Log Drawer (rendered above touch controls with 1-tap Copy)
             if (showLogPanel) {
                 val ctx = LocalContext.current

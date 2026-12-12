@@ -190,7 +190,13 @@ object GameBootManager {
             appendBridgeLog("[PGPS4-BIONIC] Vulkan: $vkLabel | LLE PRX: ${if (staged.isEmpty()) "none" else staged.joinToString(", ")}")
             appendBridgeLog("[PGPS4-BIONIC] Game: $title ($safeId) -> $ebootPath")
 
-            val argv = arrayOf("shadps4", "--game", ebootFile.absolutePath)
+            val (ctrlSock, ctrlContract) = BachataControlServer.start(pgps4Root) { appendBridgeLog(it) }
+        val argv = arrayOf(
+            "shadps4",
+            "--bachata-socket", ctrlSock,
+            "--bachata-contract", ctrlContract,
+            "--game", ebootFile.absolutePath
+        )
             BionicRuntimeClient.start(
                 context = ctx,
                 surface = surface,
@@ -287,6 +293,7 @@ object GameBootManager {
     fun stopSession(): String {
         activeSurface = null
         lastPressedButtons = emptySet()
+        BachataControlServer.stop()
         BionicRuntimeClient.stop(appContext)
         RuntimeEngine.stopGame()
         fexOutputNote = "Vortek + ARM64 FEX: Stopped"
