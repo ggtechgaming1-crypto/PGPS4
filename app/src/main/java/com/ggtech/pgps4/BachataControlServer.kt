@@ -11,6 +11,7 @@ import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object BachataControlServer {
     private val running = AtomicBoolean(false)
@@ -29,6 +30,7 @@ object BachataControlServer {
         private set
 
     private val activeKeys = mutableSetOf<XKeycode>()
+    private val inputSeq = AtomicLong(0L)
     @Volatile private var extraMask: Int = 0
 
     // PS4 OrbisPad button bitmasks
@@ -169,8 +171,9 @@ object BachataControlServer {
         if ((buttons and BTN_L2) != 0) l2 = 255
         if ((buttons and BTN_R2) != 0) r2 = 255
 
-        val hexButtons = "0x" + Integer.toHexString(buttons)
-        val line = "BACHATA/1 INPUT slot=0 connected=1 buttons=$hexButtons lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0\n"
+        val seq = inputSeq.incrementAndGet()
+        val unsignedButtons = buttons.toLong() and 0xFFFFFFFFL
+        val line = "BACHATA/1 INPUT slot=0 seq=$seq buttons=$unsignedButtons lx=$lx ly=$ly rx=$rx ry=$ry l2=$l2 r2=$r2 touch=0 tx=0 ty=0\n"
         sendRaw(line)
     }
 
