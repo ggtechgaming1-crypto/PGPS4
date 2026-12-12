@@ -15,6 +15,7 @@ import com.bachatas4.android.runtime.device.AdrenoPerformanceBridge
 import com.bachatas4.android.runtime.process.NativeRuntimeBridge
 import org.libsdl.app.SDLActivity
 import org.libsdl.app.SDLAudioManager
+import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
