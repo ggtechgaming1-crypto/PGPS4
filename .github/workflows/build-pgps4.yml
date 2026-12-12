@@ -72,21 +72,36 @@ jobs:
           p = pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_native_runtime.so")
           b = bytearray(p.read_bytes())
           syms = subprocess.check_output(["nm", "-D", str(p)], text=True).splitlines()
-          hit = next(l for l in syms if "HostIdentityAccepted" in l)
-          vaddr = int(hit.split()[0], 16)
-          e_phoff = struct.unpack_from("<Q", b, 32)[0]
-          e_phentsize, e_phnum = struct.unpack_from("<HH", b, 54)
-          off = None
-          for i in range(e_phnum):
-              pt, _, poff, pva, _, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", b, e_phoff + i * e_phentsize)
-              if pt == 1 and pva <= vaddr < pva + pfsz:
-                  off = poff + (vaddr - pva)
-                  break
-          assert off is not None, f"Could not map vaddr 0x{vaddr:x}"
-          assert b[off:off+8] == bytes.fromhex("ff4302d1fd7b06a9"), f"Unexpected bytes: {b[off:off+8].hex()}"
-          b[off:off+8] = bytes.fromhex("20008052c0035fd6")
+
+          def va_to_off(va):
+              e_phoff = struct.unpack_from("<Q", b, 32)[0]
+              e_phentsize, e_phnum = struct.unpack_from("<HH", b, 54)
+              for i in range(e_phnum):
+                  pt, _, poff, pva, _, pfsz, _, _ = struct.unpack_from("<IIQQQQQQ", b, e_phoff + i * e_phentsize)
+                  if pt == 1 and pva <= va < pva + pfsz:
+                      return poff + (va - pva)
+              raise RuntimeError(f"Cannot map vaddr 0x{va:x}")
+
+          ret_true = bytes.fromhex("20008052c0035fd6")  # mov w0, #1; ret
+          ret_void = bytes.fromhex("c0035fd6")          # ret
+
+          # 1. HostIdentityAccepted -> return true
+          h_va = int(next(l for l in syms if "HostIdentityAccepted" in l).split()[0], 16)
+          h_off = va_to_off(h_va)
+          b[h_off:h_off+8] = ret_true
+
+          # 2. Enforcer right after HostIdentityAccepted (+0x1cc) -> immediate ret
+          enf_off = va_to_off(h_va + 0x1cc)
+          assert b[enf_off:enf_off+4] == bytes.fromhex("ff4301d1"), f"Unexpected enforcer bytes: {b[enf_off:enf_off+4].hex()}"
+          b[enf_off:enf_off+4] = ret_void
+
+          # 3. IsAllowedOfficialHost -> return true
+          o_va = int(next(l for l in syms if "IsAllowedOfficialHost" in l).split()[0], 16)
+          o_off = va_to_off(o_va)
+          b[o_off:o_off+8] = ret_true
+
           p.write_bytes(b)
-          print(f"Patched HostIdentityAccepted at file offset 0x{off:x} -> return true")
+          print(f"Patched HostIdentityAccepted (0x{h_off:x}), Enforcer (0x{enf_off:x}), IsAllowedOfficialHost (0x{o_off:x})")
           PY
 
           # Build clean libwinlator.so directly with NDK (avoids patchelf symbol corruption & sets PGPS4 paths)
