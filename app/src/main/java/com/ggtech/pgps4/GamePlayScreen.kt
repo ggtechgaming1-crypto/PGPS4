@@ -1,4 +1,7 @@
 package com.ggtech.pgps4
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Slider
 import androidx.compose.material3.HorizontalDivider
@@ -149,7 +152,7 @@ fun GamePlayScreen(
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "$gameTitle • $statusText",
+                        text = gameTitle,
                         color = Color(0xCCFFFFFF),
                         fontSize = 10.sp,
                         maxLines = 1
