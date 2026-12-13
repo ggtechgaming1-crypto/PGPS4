@@ -59,6 +59,7 @@ jobs:
           echo "Extracting Direct Bionic runtime from $BACHATA_APK"
           unzip -o -j "$BACHATA_APK" \
             "lib/arm64-v8a/libbachata_native_runtime.so" \
+            "lib/arm64-v8a/libbachata_pkg.so" \
             "lib/arm64-v8a/libc++_shared.so" \
             "lib/arm64-v8a/libbachata_custom_vulkan.so" \
             "lib/arm64-v8a/libgsl_alloc_hook.so" \

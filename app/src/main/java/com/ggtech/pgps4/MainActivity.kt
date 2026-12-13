@@ -1,5 +1,14 @@
 package com.ggtech.pgps4
 
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import com.bachatas4.android.runtime.pkg.PkgExtractor
+import com.bachatas4.android.runtime.pkg.PkgProgressListener
+import com.bachatas4.android.runtime.pkg.PkgStatus
+
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -68,6 +77,9 @@ class MainActivity : ComponentActivity() {
     private var selectedPkgState = mutableStateOf<PkgInfo?>(null)
     private var unpackedGamesState = mutableStateOf<List<Ps4BinaryInfo>>(emptyList())
     private var inspectedBinState = mutableStateOf<Ps4BinaryInfo?>(null)
+    private var pkgInstallActiveState = mutableStateOf(false)
+    private var pkgInstallProgressState = mutableStateOf(0f)
+    private var pkgInstallStatusState = mutableStateOf("")
     private var matchedNidsState = mutableStateOf<List<OrbisNidEntry>>(emptyList())
     private var elfLoaderResultState = mutableStateOf("Not tested yet")
     private var vfsState = mutableStateOf<Ps4VfsState?>(null)
@@ -464,6 +476,11 @@ class MainActivity : ComponentActivity() {
                         onRunGuestLoaderDryRun = { runGuestElfDryRun() },
                         onPickElfClick = { binaryInspectorLauncher.launch(arrayOf("*/*")) },
                         onImportSprxClick = { sprxPickerLauncher.launch(arrayOf("*/*")) },
+                        pkgInstallActive = pkgInstallActiveState.value,
+                        pkgInstallProgress = pkgInstallProgressState.value,
+                        pkgInstallStatus = pkgInstallStatusState.value,
+                        onInstallPkg = { installSelectedPkg() },
+                        onCancelPkgInstall = { cancelPkgInstall() },
                         onExtractPkgMeta = { extractSelectedPkgMetadata() },
                         onDeleteSelectedPkg = { deleteSelectedPkgFile() },
                         onImportPkgClick = { pkgPickerLauncher.launch(arrayOf("*/*")) },
@@ -925,6 +942,152 @@ class MainActivity : ComponentActivity() {
         refreshGamepads()
     }
 
+    private fun cancelPkgInstall() {
+        if (!pkgInstallActiveState.value) return
+        pkgInstallStatusState.value = "Cancelling PKG install..."
+        Thread {
+            try { PkgExtractor.nativeCancel() } catch (_: Throwable) {}
+        }.start()
+    }
+
+    private fun installSelectedPkg() {
+        if (pkgInstallActiveState.value) {
+            Toast.makeText(this, "PKG install already running", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val pkg = selectedPkgState.value
+        val path = pkg?.filePath ?: run {
+            Toast.makeText(this, "Select a local .pkg file first", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!hasStoragePermission()) {
+            requestStoragePermission()
+            return
+        }
+        val loadErr = PkgExtractor.loadError
+        if (loadErr != null) {
+            Toast.makeText(this, "PKG engine load error: $loadErr", Toast.LENGTH_LONG).show()
+            return
+        }
+        val pkgFile = File(path)
+        if (!pkgFile.exists() || !pkgFile.isFile) {
+            Toast.makeText(this, "PKG file not found on disk", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        pkgInstallActiveState.value = true
+        pkgInstallProgressState.value = 0f
+        pkgInstallStatusState.value = "Starting install: ${pkgFile.name}..."
+
+        Thread {
+            try {
+                val probe = try {
+                    ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PkgExtractor.nativeProbe(pfd.fd)
+                    }
+                } catch (_: Throwable) { null }
+
+                val rawFolder = listOfNotNull(
+                    probe?.titleId?.takeIf { it.isNotBlank() },
+                    pkg.sfoTitleId?.takeIf { it.isNotBlank() },
+                    pkg.detectedTitleId?.takeIf { it.isNotBlank() },
+                    pkgFile.nameWithoutExtension
+                ).first().replace(Regex("[^A-Za-z0-9._-]"), "_")
+
+                val gamesRoot = File(Environment.getExternalStorageDirectory(), "PGPS4/games").apply { mkdirs() }
+                val outDir = File(gamesRoot, rawFolder).apply { mkdirs() }
+
+                var lastUiMs = 0L
+                val listener = object : PkgProgressListener {
+                    override fun onProgress(doneBytes: Long, totalBytes: Long, currentFile: String?) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiMs < 150L && doneBytes < totalBytes) return
+                        lastUiMs = now
+                        val frac = if (totalBytes > 0L) (doneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                        val pct = (frac * 100f).toInt()
+                        val doneMb = doneBytes / (1024L * 1024L)
+                        val totMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                        val cur = currentFile?.substringAfterLast('/')?.take(28) ?: ""
+                        runOnUiThread {
+                            pkgInstallProgressState.value = frac
+                            pkgInstallStatusState.value = "Installing $rawFolder: $pct% ($doneMb/$totMb MB) $cur"
+                        }
+                    }
+                }
+
+                runOnUiThread {
+                    pkgInstallStatusState.value = "Unpacking $rawFolder to PGPS4/games/$rawFolder..."
+                }
+
+                var res = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PkgExtractor.nativeExtract(pfd.fd, outDir.absolutePath, null, listener)
+                }
+                if (res.status == PkgStatus.NEED_PASSCODE) {
+                    runOnUiThread {
+                        pkgInstallStatusState.value = "Retrying $rawFolder with fPKG default passcode..."
+                    }
+                    res = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PkgExtractor.nativeExtract(
+                            pfd.fd,
+                            outDir.absolutePath,
+                            "00000000000000000000000000000000",
+                            listener
+                        )
+                    }
+                }
+
+                runOnUiThread {
+                    pkgInstallActiveState.value = false
+                    when (res.status) {
+                        PkgStatus.OK -> {
+                            pkgInstallProgressState.value = 1f
+                            val candidateDirs = buildList {
+                                res.outputPath?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+                                add(outDir)
+                                outDir.listFiles()?.filter { it.isDirectory }?.forEach { add(it) }
+                            }
+                            val installedBin = candidateDirs.firstNotNullOfOrNull { dir ->
+                                val eb = File(dir, "eboot.bin")
+                                if (eb.exists() && eb.isFile) Ps4ElfInspector.inspectFile(eb) else null
+                            }
+                            scanAndRefreshPkgs()
+                            if (installedBin != null) {
+                                inspectedBinState.value = installedBin
+                                elfLoaderResultState.value = "Installed from PKG - Ready to Play"
+                                scanSelectedBinaryNids(installedBin)
+                                pkgInstallStatusState.value = "Installed ${installedBin.sfoTitle ?: rawFolder}! Tap Play Game."
+                                Toast.makeText(this, "Installed! Tap Play Game to launch.", Toast.LENGTH_LONG).show()
+                            } else {
+                                pkgInstallStatusState.value = "Extracted to PGPS4/games/$rawFolder (Refresh or inspect eboot.bin)"
+                                Toast.makeText(this, "PKG extracted to PGPS4/games/$rawFolder", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        PkgStatus.CANCELLED -> {
+                            pkgInstallStatusState.value = "PKG install cancelled."
+                            Toast.makeText(this, "PKG install cancelled", Toast.LENGTH_SHORT).show()
+                        }
+                        PkgStatus.NEED_PASSCODE -> {
+                            val msg = res.errorMessage ?: "Retail encrypted PKG requires valid passcode"
+                            pkgInstallStatusState.value = "Need passcode: $msg"
+                            Toast.makeText(this, "Need passcode: $msg", Toast.LENGTH_LONG).show()
+                        }
+                        PkgStatus.ERROR -> {
+                            val msg = listOfNotNull(res.errorMessage, res.outputPath).firstOrNull { it.isNotBlank() } ?: "Unknown error"
+                            pkgInstallStatusState.value = "Install failed: $msg"
+                            Toast.makeText(this, "PKG install failed: $msg", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    pkgInstallActiveState.value = false
+                    pkgInstallStatusState.value = "Install error: ${t.message}"
+                    Toast.makeText(this, "PKG install error: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     private fun extractSelectedPkgMetadata() {
         val path = selectedPkgState.value?.filePath ?: run {
             Toast.makeText(this, "Import PKG or select local folder first to extract metadata", Toast.LENGTH_LONG).show()
@@ -1350,6 +1513,11 @@ private fun Pgps4HomeScreen(
     onRunGuestLoaderDryRun: () -> Unit,
     onPickElfClick: () -> Unit,
     onImportSprxClick: () -> Unit,
+    pkgInstallActive: Boolean,
+    pkgInstallProgress: Float,
+    pkgInstallStatus: String,
+    onInstallPkg: () -> Unit,
+    onCancelPkgInstall: () -> Unit,
     onExtractPkgMeta: () -> Unit,
     onDeleteSelectedPkg: () -> Unit,
     onImportPkgClick: () -> Unit,
@@ -1418,7 +1586,34 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onImportSprxClick) { Text("Import PS4 .SPRX") }
 
                         Text(text = "Config: Threads=$curThreads | TSO=${if (curTso) "ON" else "OFF"} | Multiblock=${if (curMb) "ON" else "OFF"}", style = MaterialTheme.typography.bodySmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (pkgInstallActive || pkgInstallStatus.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0x227C4DFF), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(text = pkgInstallStatus, style = MaterialTheme.typography.bodySmall)
+                            if (pkgInstallActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .background(Color(0x33FFFFFF), RoundedCornerShape(3.dp))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(pkgInstallProgress.coerceIn(0.02f, 1f))
+                                            .height(6.dp)
+                                            .background(Color(0xFF7C4DFF), RoundedCornerShape(3.dp))
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(onClick = { onUpdateFexConfig((curThreads - 1).coerceAtLeast(1), curTso, curMb) }) { Text("T-") }
                             Button(onClick = { onUpdateFexConfig((curThreads + 1).coerceAtMost(16), curTso, curMb) }) { Text("T+") }
                             Button(onClick = { onUpdateFexConfig(curThreads, !curTso, curMb) }) { Text("TSO:${if (curTso) "ON" else "OFF"}") }
@@ -1709,7 +1904,13 @@ private fun Pgps4HomeScreen(
                             }
                         }
                         if (selectedPkg != null && selectedPkg.filePath != null) {
-                            Button(onClick = onExtractPkgMeta) { Text("Extract Meta") }
+                            Button(onClick = onInstallPkg, enabled = !pkgInstallActive) {
+                                Text(if (pkgInstallActive) "Installing..." else "Install PKG")
+                            }
+                            if (pkgInstallActive) {
+                                Button(onClick = onCancelPkgInstall) { Text("Cancel") }
+                            }
+                            Button(onClick = onExtractPkgMeta, enabled = !pkgInstallActive) { Text("Extract Meta") }
                             Button(onClick = { gamesSubView = if (gamesSubView == "entries") "list" else "entries" }) {
                                 Text(if (gamesSubView == "entries") "Hide Table" else "Entries")
                             }
