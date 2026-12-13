@@ -107,6 +107,54 @@ object GameConfigManager {
         return if (perGame >= 0) perGame else p.getInt("global_fpsLimit", 0)
     }
 
+    fun getEffectiveFrameGenPreset(context: Context, titleId: String): String {
+        val p = prefs(context)
+        val k = key(titleId)
+        val perGame = p.getString("${k}_fgPreset", null)
+        return perGame ?: p.getString("global_fgPreset", "off") ?: "off"
+    }
+
+    fun setFrameGenPreset(context: Context, titleId: String, preset: String) {
+        val clean = when (preset) {
+            "20_40", "30_60", "60_120" -> preset
+            else -> "off"
+        }
+        val k = key(titleId)
+        prefs(context).edit()
+            .putString("${k}_fgPreset", clean)
+            .putString("global_fgPreset", clean)
+            .apply()
+    }
+
+    fun isFrameGenHqEnabled(context: Context, titleId: String): Boolean {
+        val p = prefs(context)
+        val k = key(titleId)
+        return if (p.contains("${k}_fgHq")) p.getBoolean("${k}_fgHq", false)
+        else p.getBoolean("global_fgHq", false)
+    }
+
+    fun setFrameGenHqEnabled(context: Context, titleId: String, enabled: Boolean) {
+        val k = key(titleId)
+        prefs(context).edit()
+            .putBoolean("${k}_fgHq", enabled)
+            .putBoolean("global_fgHq", enabled)
+            .apply()
+    }
+
+    fun frameGenOutputFps(preset: String): Int = when (preset) {
+        "20_40" -> 40
+        "30_60" -> 60
+        "60_120" -> 120
+        else -> 0
+    }
+
+    fun frameGenLabel(preset: String): String = when (preset) {
+        "20_40" -> "20+20=40"
+        "30_60" -> "30+30=60"
+        "60_120" -> "60+60=120"
+        else -> "OFF"
+    }
+
     fun setFpsLimit(context: Context, titleId: String, limit: Int) {
         val clean = when (limit) { 30, 60, 120 -> limit; else -> 0 }
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
