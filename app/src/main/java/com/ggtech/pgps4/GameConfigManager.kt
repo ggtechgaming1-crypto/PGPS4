@@ -108,8 +108,8 @@ object GameConfigManager {
     }
 
     fun getEffectiveFrameGenPreset(context: Context, titleId: String): String {
-        val p = prefs(context)
-        val k = key(titleId)
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
         val perGame = p.getString("${k}_fgPreset", null)
         return perGame ?: p.getString("global_fgPreset", "off") ?: "off"
     }
@@ -119,23 +119,23 @@ object GameConfigManager {
             "20_40", "30_60", "60_120" -> preset
             else -> "off"
         }
-        val k = key(titleId)
-        prefs(context).edit()
+        val k = if (titleId.isBlank()) "global" else titleId
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString("${k}_fgPreset", clean)
             .putString("global_fgPreset", clean)
             .apply()
     }
 
     fun isFrameGenHqEnabled(context: Context, titleId: String): Boolean {
-        val p = prefs(context)
-        val k = key(titleId)
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
         return if (p.contains("${k}_fgHq")) p.getBoolean("${k}_fgHq", false)
         else p.getBoolean("global_fgHq", false)
     }
 
     fun setFrameGenHqEnabled(context: Context, titleId: String, enabled: Boolean) {
-        val k = key(titleId)
-        prefs(context).edit()
+        val k = if (titleId.isBlank()) "global" else titleId
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("${k}_fgHq", enabled)
             .putBoolean("global_fgHq", enabled)
             .apply()

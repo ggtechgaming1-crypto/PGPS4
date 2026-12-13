@@ -421,6 +421,21 @@ object GameBootManager {
     private val ctrlFpsRegex = Regex("""(?:output_?fps|source_?fps|fps)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
     private val ctrlMsRegex = Regex("""(?:frame_?time_?ms|frametime_?ms)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
 
+    @Volatile
+    private var liveFrameGenState: String = ""
+
+    fun getLiveFrameGenState(): String = liveFrameGenState
+
+    fun onControlFrameGenEvent(line: String) {
+        val stateMatch = Regex("""state=([A-Za-z0-9_]+)""").find(line)?.groupValues?.get(1)
+        val activeMatch = Regex("""active=([A-Za-z0-9_]+)""").find(line)?.groupValues?.get(1)
+        liveFrameGenState = when {
+            !stateMatch.isNullOrBlank() -> stateMatch
+            activeMatch == "true" || activeMatch == "1" -> "active"
+            else -> "on"
+        }
+    }
+
     fun onControlFrameEvent(line: String) {
         val fpsMatch = ctrlFpsRegex.find(line)
         if (fpsMatch != null) {
