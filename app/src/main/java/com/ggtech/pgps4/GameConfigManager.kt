@@ -165,6 +165,7 @@ object GameConfigManager {
             ?: RuntimeEngine.getSavedResolution(context)
 
         val targets = listOf(
+            File(runtimeRoot, "config.toml"),
             File(runtimeRoot, ".config/shadPS4/config.toml"),
             File(runtimeRoot, ".local/share/shadPS4/config.toml"),
             File(runtimeRoot, "user/config.toml")
@@ -181,8 +182,10 @@ object GameConfigManager {
                 txt = replaceToml(txt, "screenWidth", res.width.toString())
                 txt = replaceToml(txt, "screenHeight", res.height.toString())
                 val effFps = getEffectiveFpsLimit(context, titleId)
+                // Keep 60Hz guest VBlank for 30 FPS lock so 60Hz games do not run in slow-motion;
+                // NativeFpsLimiter enforces the hard 30/60/120 FPS frame pacer on Swapchain::AcquireNextImage.
                 val targetVblankFreq = when (effFps) {
-                    30 -> 30
+                    30 -> 60
                     60 -> 60
                     120 -> 120
                     else -> (60 * cfg.vblankDivider.coerceIn(1, 4))

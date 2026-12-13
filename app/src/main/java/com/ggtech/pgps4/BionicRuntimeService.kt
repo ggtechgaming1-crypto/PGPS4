@@ -25,12 +25,14 @@ class BionicRuntimeService : Service() {
         const val MSG_START = 1
         const val MSG_STOP = 2
         const val MSG_EXIT = 3
+        const val MSG_SET_FPS_LIMIT = 4
         const val KEY_SURFACE = "surface"
         const val KEY_LOG_FD = "log_fd"
         const val KEY_ARGV = "argv"
         const val KEY_ENVP = "envp"
         const val KEY_WORKDIR = "work_dir"
         const val KEY_EXIT_CODE = "exit_code"
+        const val KEY_FPS_LIMIT = "fps_limit"
     }
 
     private val running = AtomicBoolean(false)
@@ -50,10 +52,14 @@ class BionicRuntimeService : Service() {
                     val argv = data.getStringArray(KEY_ARGV) ?: emptyArray()
                     val envp = data.getStringArray(KEY_ENVP) ?: emptyArray()
                     val workDir = data.getString(KEY_WORKDIR) ?: filesDir.absolutePath
-                    startNative(surface, logPfd, argv, envp, workDir)
+                    val fpsLimit = data.getInt(KEY_FPS_LIMIT, 0)
+                    startNative(surface, logPfd, argv, envp, workDir, fpsLimit)
                 }
                 MSG_STOP -> {
                     stopNativeAndExit()
+                }
+                MSG_SET_FPS_LIMIT -> {
+                    NativeFpsLimiter.setLimit(msg.arg1)
                 }
             }
         }
@@ -75,7 +81,8 @@ class BionicRuntimeService : Service() {
         logPfd: ParcelFileDescriptor?,
         argv: Array<String>,
         envp: Array<String>,
-        workDir: String
+        workDir: String,
+        initialFpsLimit: Int
     ) {
         if (!running.compareAndSet(false, true)) {
             writeLine(logPfd, "[PGPS4-BIONIC] Already running in :native_runtime")
@@ -93,6 +100,8 @@ class BionicRuntimeService : Service() {
                     writeLine(logPfd, "[PGPS4-BIONIC] ERROR: libbachata_native_runtime.so load failed: ${NativeRuntimeBridge.getLoadError()}")
                     return@Thread
                 }
+                val pacerStatus = NativeFpsLimiter.installAndSet(initialFpsLimit)
+                writeLine(logPfd, "[PGPS4-FPS] $pacerStatus | lock=${if (initialFpsLimit > 0) "${initialFpsLimit}fps" else "Auto"}")
                                 try {
                     SDLActivity.setContext(applicationContext)
                     SDLAudioManager.setContext(applicationContext)

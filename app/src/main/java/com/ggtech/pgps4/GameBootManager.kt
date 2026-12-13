@@ -222,6 +222,7 @@ object GameBootManager {
             appendBridgeLog("[PGPS4-BIONIC] Game: $title ($safeId) -> $ebootPath")
 
             val bachataStorageRoot = File(ctx.filesDir, "bachata_runtime").apply { mkdirs() }
+            try { GameConfigManager.applyConfigToShadPs4(ctx, bachataStorageRoot, safeId) } catch (_: Throwable) {}
         val (ctrlSock, ctrlContract) = BachataControlServer.start(bachataStorageRoot) { appendBridgeLog(it) }
         BachataControlServer.setTargetRefreshHz(refreshMilliHz / 1000)
         val argv = arrayOf(
@@ -237,6 +238,7 @@ object GameBootManager {
                 argv = argv,
                 envp = envList.toTypedArray(),
                 workDir = runtimeRoot.absolutePath,
+                initialFpsLimit = fpsLock,
                 onLog = { line ->
                     if (line.contains("BACHATA_PRESENT_TRACE")) {
                         if (line.contains("stage=present_done") && !line.contains("ok=false") && !line.contains("ok=0")) {

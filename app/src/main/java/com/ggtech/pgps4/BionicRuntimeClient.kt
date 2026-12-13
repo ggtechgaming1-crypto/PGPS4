@@ -33,6 +33,7 @@ object BionicRuntimeClient {
         argv: Array<String>,
         envp: Array<String>,
         workDir: String,
+        initialFpsLimit: Int = 0,
         onLog: (String) -> Unit,
         onExit: (Int) -> Unit
     ) {
@@ -79,6 +80,7 @@ object BionicRuntimeClient {
                         putStringArray(BionicRuntimeService.KEY_ARGV, argv)
                         putStringArray(BionicRuntimeService.KEY_ENVP, envp)
                         putString(BionicRuntimeService.KEY_WORKDIR, workDir)
+                        putInt(BionicRuntimeService.KEY_FPS_LIMIT, initialFpsLimit)
                     }
                     remote.send(m)
                 } catch (t: Throwable) {
@@ -103,6 +105,12 @@ object BionicRuntimeClient {
             onLog("[PGPS4-BIONIC] ERROR: Could not bind BionicRuntimeService")
             onExit(-1)
         }
+    }
+
+    fun setFpsLimit(fps: Int) {
+        try {
+            serviceMessenger?.send(Message.obtain(null, BionicRuntimeService.MSG_SET_FPS_LIMIT, fps, 0))
+        } catch (_: Throwable) {}
     }
 
     fun stop(context: Context?) {

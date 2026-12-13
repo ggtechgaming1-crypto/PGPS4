@@ -11,6 +11,7 @@ add_library(
     pgps4_linker.cpp
     pgps4_x86_cpu.cpp
     pgps4_hle_runtime.cpp
+    pgps4_fps_pacer.cpp
 )
 
 find_library(
