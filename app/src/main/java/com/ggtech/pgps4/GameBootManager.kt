@@ -155,7 +155,6 @@ object GameBootManager {
                 "XDG_RUNTIME_DIR=${tmpDir.absolutePath}",
                 "TMPDIR=${tmpDir.absolutePath}",
                 "BACHATA_DISPLAY_REFRESH_MILLIHZ=$refreshMilliHz",
-                "BACHATA_PRESENT_TRACE=1",
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
                 "BACHATA_ALSA_SOCKET=${File(runtimeRoot, "audio.sock").absolutePath}",
                 "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
@@ -224,6 +223,7 @@ object GameBootManager {
 
             val bachataStorageRoot = File(ctx.filesDir, "bachata_runtime").apply { mkdirs() }
         val (ctrlSock, ctrlContract) = BachataControlServer.start(bachataStorageRoot) { appendBridgeLog(it) }
+        BachataControlServer.setTargetRefreshHz(refreshMilliHz / 1000)
         val argv = arrayOf(
             "shadps4",
             "--bachata-storage-root", bachataStorageRoot.absolutePath,
@@ -391,6 +391,27 @@ object GameBootManager {
                 else -> 0f
             }
         }
+    }
+
+    private val ctrlFpsRegex = Regex("""(?:output_?fps|source_?fps|fps)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+    private val ctrlMsRegex = Regex("""(?:frame_?time_?ms|frametime_?ms)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+
+    fun onControlFrameEvent(line: String) {
+        val fpsMatch = ctrlFpsRegex.find(line)
+        if (fpsMatch != null) {
+            val parsedFps = fpsMatch.groupValues[1].toFloatOrNull()
+            if (parsedFps != null && parsedFps >= 0f) {
+                val parsedMs = ctrlMsRegex.find(line)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    ?: if (parsedFps > 0.1f) (1000f / parsedFps) else 0f
+                synchronized(fpsLockObj) {
+                    lastFrameNs = System.nanoTime()
+                    liveFps = parsedFps.coerceIn(0f, 240f)
+                    liveFrameTimeMs = parsedMs.coerceIn(0f, 1000f)
+                }
+                return
+            }
+        }
+        recordPresentedFrame()
     }
 
     fun getLiveFps(): Float {

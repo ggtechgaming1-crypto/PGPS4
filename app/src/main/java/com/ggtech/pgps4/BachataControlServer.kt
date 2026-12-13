@@ -31,7 +31,9 @@ object BachataControlServer {
 
     private val activeKeys = mutableSetOf<XKeycode>()
     private val inputSeq = AtomicLong(0L)
+    private val frameEventCount = AtomicLong(0L)
     @Volatile private var extraMask: Int = 0
+    @Volatile private var targetRefreshMilliHz: Int = 60000
 
     // PS4 OrbisPad button bitmasks
     private const val BTN_L3       = 0x00000002
@@ -60,6 +62,7 @@ object BachataControlServer {
         if (sockFile.exists()) sockFile.delete()
         socketPath = sockFile.absolutePath
         contractToken = token
+        frameEventCount.set(0L)
         running.set(true)
 
         try {
@@ -83,11 +86,20 @@ object BachataControlServer {
                         val reader = BufferedReader(InputStreamReader(client.inputStream))
                         while (running.get()) {
                             val line = reader.readLine() ?: break
-                            if (line.startsWith("BACHATA/1 ERROR") || line.startsWith("BACHATA/1 HELLO")) {
+                            if (line.startsWith("BACHATA/1 EVENT Frame") && !line.startsWith("BACHATA/1 EVENT FrameGen")) {
+                                val seen = frameEventCount.incrementAndGet()
+                                if (seen <= 3L) {
+                                    onLog("[PGPS4-CTRL] RX: $line")
+                                }
+                                GameBootManager.onControlFrameEvent(line)
+                                continue
+                            }
+                            if (line.startsWith("BACHATA/1 ERROR") || line.startsWith("BACHATA/1 HELLO") || line.startsWith("BACHATA/1 EVENT ")) {
                                 onLog("[PGPS4-CTRL] RX: $line")
                             }
                             if (line.startsWith("BACHATA/1 HELLO")) {
                                 pushSnapshot()
+                                pushDisplayRefresh()
                             }
                         }
                     } catch (_: Throwable) {
@@ -177,8 +189,25 @@ object BachataControlServer {
         sendRaw(line)
     }
 
+    fun setTargetRefreshHz(hz: Int) {
+        val cleanHz = hz.coerceIn(24, 240)
+        targetRefreshMilliHz = cleanHz * 1000
+        if (running.get()) {
+            pushDisplayRefresh()
+        }
+    }
+
+    private fun pushDisplayRefresh() {
+        val mhz = targetRefreshMilliHz
+        if (mhz <= 0) return
+        val periodNs = (1_000_000_000_000L / mhz.toLong()).coerceAtLeast(1_000_000L)
+        sendRaw("BACHATA/1 CONTROL DisplayRefresh millihz=$mhz\n")
+        sendRaw("BACHATA/1 CONTROL DisplayVsync period_ns=$periodNs\n")
+    }
+
     fun stop() {
         running.set(false)
+        frameEventCount.set(0L)
         synchronized(activeKeys) { activeKeys.clear() }
         extraMask = 0
         synchronized(this) {

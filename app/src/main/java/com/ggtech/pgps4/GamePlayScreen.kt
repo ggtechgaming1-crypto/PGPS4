@@ -360,6 +360,7 @@ fun GamePlayScreen(
                                     fpsLimit = cap
                                     GameConfigManager.setFpsLimit(screenCtx, titleId, cap)
                                     applySurfaceFrameRate(activeSurfaceRef, cap)
+                                    BachataControlServer.setTargetRefreshHz(if (cap > 0) cap else 60)
                                     val msg = if (cap > 0) "FPS Lock -> $cap FPS (Live + VBlank)" else "FPS Lock -> Auto (Unlocked)"
                                     Toast.makeText(screenCtx, msg, Toast.LENGTH_SHORT).show()
                                 },
