@@ -127,7 +127,7 @@ object XmlPatchManager {
         } else {
             dst.mkdirs()
             for (child in children) {
-                copyAssetTree("$assetPath/$child", File(dst, child))
+                copyAssetTree(context, "$assetPath/$child", File(dst, child))
             }
         }
     }
