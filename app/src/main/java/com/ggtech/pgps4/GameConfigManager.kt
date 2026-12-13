@@ -23,7 +23,8 @@ data class GameConfig(
     val box64Forward: Int = 128,
     val patch60Fps: Boolean = true,
     val patchSkipIntro: Boolean = false,
-    val patchNoMotionBlur: Boolean = false
+    val patchNoMotionBlur: Boolean = false,
+    val fpsLimit: Int = 0
 )
 
 data class TurnipDriverEntry(
@@ -54,7 +55,8 @@ object GameConfigManager {
             box64Forward = p.getInt("${k}_box64Forward", 128),
             patch60Fps = p.getBoolean("${k}_patch60Fps", true),
             patchSkipIntro = p.getBoolean("${k}_patchSkipIntro", false),
-            patchNoMotionBlur = p.getBoolean("${k}_patchNoMotionBlur", false)
+            patchNoMotionBlur = p.getBoolean("${k}_patchNoMotionBlur", false),
+            fpsLimit = p.getInt("${k}_fpsLimit", p.getInt("global_fpsLimit", 0))
         )
     }
 
@@ -78,12 +80,41 @@ object GameConfigManager {
             .putBoolean("${k}_patch60Fps", cfg.patch60Fps)
             .putBoolean("${k}_patchSkipIntro", cfg.patchSkipIntro)
             .putBoolean("${k}_patchNoMotionBlur", cfg.patchNoMotionBlur)
+            .putInt("${k}_fpsLimit", cfg.fpsLimit)
             .apply()
 
         val resOpt = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
         if (resOpt != null) {
             RuntimeEngine.saveResolution(context, resOpt)
         }
+    }
+
+
+    fun isFpsOverlayEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("show_fps_overlay", true)
+    }
+
+    fun setFpsOverlayEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("show_fps_overlay", enabled).apply()
+    }
+
+    fun getEffectiveFpsLimit(context: Context, titleId: String): Int {
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
+        val perGame = p.getInt("${k}_fpsLimit", -1)
+        return if (perGame >= 0) perGame else p.getInt("global_fpsLimit", 0)
+    }
+
+    fun setFpsLimit(context: Context, titleId: String, limit: Int) {
+        val clean = when (limit) { 30, 60, 120 -> limit; else -> 0 }
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val k = if (titleId.isBlank()) "global" else titleId
+        p.edit()
+            .putInt("${k}_fpsLimit", clean)
+            .putInt("global_fpsLimit", clean)
+            .apply()
     }
 
     fun applyAutoConfig(context: Context, titleId: String): GameConfig {
@@ -149,7 +180,16 @@ object GameConfigManager {
                 var txt = file.readText()
                 txt = replaceToml(txt, "screenWidth", res.width.toString())
                 txt = replaceToml(txt, "screenHeight", res.height.toString())
+                val effFps = getEffectiveFpsLimit(context, titleId)
+                val targetVblankFreq = when (effFps) {
+                    30 -> 30
+                    60 -> 60
+                    120 -> 120
+                    else -> (60 * cfg.vblankDivider.coerceIn(1, 4))
+                }
                 txt = replaceToml(txt, "vblankDivider", cfg.vblankDivider.toString())
+                txt = replaceToml(txt, "vblankFrequency", targetVblankFreq.toString())
+                txt = replaceToml(txt, "vblank_frequency", targetVblankFreq.toString())
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "shouldCopyGPUBuffers", cfg.copyGPUBuffers.toString())

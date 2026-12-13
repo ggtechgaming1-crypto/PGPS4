@@ -238,6 +238,37 @@ fun GraphicsSettingsTab(context: Context) {
                     onCheckedChange = { update(cfg.copy(nullGpu = it), "Null GPU: ${if (it) "ON" else "OFF"}") }
                 )
 
+                var fpsOverlayOn by remember { mutableStateOf(GameConfigManager.isFpsOverlayEnabled(context)) }
+                SettingSwitchRow(
+                    title = "Real-Time FPS Counter",
+                    subtitle = "Show live Vulkan FPS & frametime HUD in-game",
+                    checked = fpsOverlayOn,
+                    onCheckedChange = {
+                        fpsOverlayOn = it
+                        GameConfigManager.setFpsOverlayEnabled(context, it)
+                        statusMsg = "Real-Time FPS HUD: ${if (it) "ON" else "OFF"}"
+                    }
+                )
+
+                Text(
+                    "FPS Lock: ${if (cfg.fpsLimit > 0) "${cfg.fpsLimit} FPS" else "Auto (Unlocked)"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Auto", 30 to "30 FPS", 60 to "60 FPS", 120 to "120 FPS").forEach { (cap, label) ->
+                        val onPick: () -> Unit = {
+                            GameConfigManager.setFpsLimit(context, "global", cap)
+                            update(cfg.copy(fpsLimit = cap), if (cap > 0) "FPS Lock -> $cap FPS" else "FPS Lock -> Auto")
+                        }
+                        if (cfg.fpsLimit == cap) {
+                            Button(onClick = onPick) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = onPick) { Text(label) }
+                        }
+                    }
+                }
+
                 Text("VBlank Divider: ${cfg.vblankDivider}x", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1, 2, 4).forEach { div ->

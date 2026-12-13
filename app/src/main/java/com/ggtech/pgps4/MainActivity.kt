@@ -395,7 +395,8 @@ class MainActivity : ComponentActivity() {
                             stopGameSurfaceOnly()
                         },
                         onTouchMaskChange = { maskBit, held -> updateTouchOverlayMask(maskBit, held) },
-                        onExitClick = { exitGameSession() }
+                        onExitClick = { exitGameSession() },
+                        titleId = playingBin.sfoTitleId ?: "global"
                     )
                 } else {
                     Pgps4HomeScreen(

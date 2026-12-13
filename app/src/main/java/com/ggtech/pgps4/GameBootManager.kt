@@ -138,6 +138,14 @@ object GameBootManager {
             }
             try { GameConfigManager.applyConfigToShadPs4(ctx, runtimeRoot, safeId) } catch (_: Throwable) {}
 
+            resetFpsTracker()
+            val fpsLock = GameConfigManager.getEffectiveFpsLimit(ctx, safeId)
+            val refreshMilliHz = when (fpsLock) {
+                30 -> 30000
+                60 -> 60000
+                120 -> 120000
+                else -> 60000
+            }
             val drvMode = RuntimeEngine.getDriverMode(ctx)
             val envList = mutableListOf(
                 "HOME=${runtimeRoot.absolutePath}",
@@ -146,7 +154,8 @@ object GameBootManager {
                 "XDG_CACHE_HOME=${File(runtimeRoot, ".cache").absolutePath}",
                 "XDG_RUNTIME_DIR=${tmpDir.absolutePath}",
                 "TMPDIR=${tmpDir.absolutePath}",
-                "BACHATA_DISPLAY_REFRESH_MILLIHZ=60000",
+                "BACHATA_DISPLAY_REFRESH_MILLIHZ=$refreshMilliHz",
+                "BACHATA_PRESENT_TRACE=1",
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
                 "BACHATA_ALSA_SOCKET=${File(runtimeRoot, "audio.sock").absolutePath}",
                 "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
@@ -229,9 +238,15 @@ object GameBootManager {
                 envp = envList.toTypedArray(),
                 workDir = runtimeRoot.absolutePath,
                 onLog = { line ->
-                    appendBridgeLog(line)
-                    if (line.contains("BIONIC") || line.contains("Vulkan") || line.contains("ERROR", true) || line.contains("exited")) {
-                        fexOutputNote = line.take(78)
+                    if (line.contains("BACHATA_PRESENT_TRACE")) {
+                        if (line.contains("stage=present_done") && !line.contains("ok=false") && !line.contains("ok=0")) {
+                            recordPresentedFrame()
+                        }
+                    } else {
+                        appendBridgeLog(line)
+                        if (line.contains("BIONIC") || line.contains("Vulkan") || line.contains("ERROR", true) || line.contains("exited")) {
+                            fexOutputNote = line.take(78)
+                        }
                     }
                 },
                 onExit = { code ->
@@ -296,6 +311,7 @@ object GameBootManager {
             try {
                 val dst = Rect(0, 0, canvas.width, canvas.height)
                 canvas.drawBitmap(bitmap, null, dst, framePaint)
+                recordPresentedFrame()
                 val count = renderedFrames.incrementAndGet()
                 if (count == 1) {
                     appendBridgeLog("[PGPS4-DISPLAY] First Vortek frame drawn (${bitmap.width}x${bitmap.height} -> ${canvas.width}x${canvas.height})")
@@ -316,6 +332,7 @@ object GameBootManager {
     }
 
     fun stopSession(): String {
+        resetFpsTracker()
         activeSurface = null
         lastPressedButtons = emptySet()
         BachataControlServer.stop()
@@ -323,6 +340,69 @@ object GameBootManager {
         RuntimeEngine.stopGame()
         fexOutputNote = "Vortek + ARM64 FEX: Stopped"
         return "Stopped"
+    }
+
+
+    private val fpsLockObj = Any()
+    private val frameTimestampsNs = LongArray(256)
+    private var frameWriteIdx = 0
+    private var frameSampleCount = 0
+    @Volatile private var liveFps: Float = 0f
+    @Volatile private var liveFrameTimeMs: Float = 0f
+    @Volatile private var lastFrameNs: Long = 0L
+
+    private fun resetFpsTracker() {
+        synchronized(fpsLockObj) {
+            frameWriteIdx = 0
+            frameSampleCount = 0
+            liveFps = 0f
+            liveFrameTimeMs = 0f
+            lastFrameNs = 0L
+        }
+    }
+
+    private fun recordPresentedFrame() {
+        val now = System.nanoTime()
+        synchronized(fpsLockObj) {
+            val prev = lastFrameNs
+            lastFrameNs = now
+            if (prev > 0L && now > prev) {
+                val dtMs = (now - prev) / 1_000_000f
+                liveFrameTimeMs = if (liveFrameTimeMs <= 0f) dtMs else (liveFrameTimeMs * 0.8f + dtMs * 0.2f)
+            }
+            frameTimestampsNs[frameWriteIdx] = now
+            frameWriteIdx = (frameWriteIdx + 1) % frameTimestampsNs.size
+            if (frameSampleCount < frameTimestampsNs.size) frameSampleCount++
+
+            val cutoff = now - 1_000_000_000L
+            var inWindow = 0
+            var oldest = now
+            for (i in 0 until frameSampleCount) {
+                val ts = frameTimestampsNs[i]
+                if (ts >= cutoff) {
+                    inWindow++
+                    if (ts < oldest) oldest = ts
+                }
+            }
+            val spanSec = (now - oldest) / 1_000_000_000f
+            liveFps = when {
+                inWindow >= 2 && spanSec >= 0.15f -> ((inWindow - 1) / spanSec).coerceIn(0f, 240f)
+                inWindow >= 1 && liveFrameTimeMs > 0.5f -> (1000f / liveFrameTimeMs).coerceIn(0f, 240f)
+                else -> 0f
+            }
+        }
+    }
+
+    fun getLiveFps(): Float {
+        val last = lastFrameNs
+        if (last == 0L || (System.nanoTime() - last) > 1_500_000_000L) return 0f
+        return liveFps
+    }
+
+    fun getLiveFrameTimeMs(): Float {
+        val last = lastFrameNs
+        if (last == 0L || (System.nanoTime() - last) > 1_500_000_000L) return 0f
+        return liveFrameTimeMs
     }
 
     fun getFexBridgeNote(): String = fexOutputNote

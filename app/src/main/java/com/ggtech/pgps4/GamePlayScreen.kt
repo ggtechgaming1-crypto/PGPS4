@@ -40,7 +40,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +78,26 @@ object OrbisTouchMasks {
 }
 
 @Composable
+private fun applySurfaceFrameRate(surface: Surface?, fpsLimit: Int) {
+    if (surface == null || !surface.isValid) return
+    try {
+        val rate = if (fpsLimit > 0) fpsLimit.toFloat() else 0f
+        if (Build.VERSION.SDK_INT >= 31) {
+            surface.setFrameRate(
+                rate,
+                if (fpsLimit > 0) Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ALWAYS
+            )
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            surface.setFrameRate(
+                rate,
+                if (fpsLimit > 0) Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE else Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+            )
+        }
+    } catch (_: Throwable) {}
+}
+
+@Composable
 fun GamePlayScreen(
     gameTitle: String,
     sessionStatus: String,
@@ -83,14 +106,28 @@ fun GamePlayScreen(
     onSurfaceReady: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
     onTouchMaskChange: (Int, Boolean) -> Unit,
-    onExitClick: () -> Unit
+    onExitClick: () -> Unit,
+    titleId: String = "global"
 ) {
+    val screenCtx = LocalContext.current
     var showControls by remember { mutableStateOf(true) }
     var isEditMode by remember { mutableStateOf(false) }
     var isDrawerOpen by remember { mutableStateOf(false) }
     var padOpacity by remember { mutableStateOf(0.75f) }
-    var showFpsPill by remember { mutableStateOf(true) }
+    var showFpsPill by remember { mutableStateOf(GameConfigManager.isFpsOverlayEnabled(screenCtx)) }
+    var fpsLimit by remember { mutableStateOf(GameConfigManager.getEffectiveFpsLimit(screenCtx, titleId)) }
+    var liveFps by remember { mutableStateOf(0f) }
+    var liveFrameMs by remember { mutableStateOf(0f) }
+    var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var showLogPanel by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showFpsPill) {
+        while (showFpsPill) {
+            liveFps = GameBootManager.getLiveFps()
+            liveFrameMs = GameBootManager.getLiveFrameTimeMs()
+            delay(250L)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -113,6 +150,8 @@ fun GamePlayScreen(
                             if (width > 0 && height > 0 && (width != launchedW || height != launchedH)) {
                                 launchedW = width
                                 launchedH = height
+                                activeSurfaceRef = holder.surface
+                                applySurfaceFrameRate(holder.surface, fpsLimit)
                                 onSurfaceReady(holder.surface)
                             }
                         }
@@ -120,6 +159,7 @@ fun GamePlayScreen(
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             launchedW = 0
                             launchedH = 0
+                            activeSurfaceRef = null
                             onSurfaceDestroyed()
                         }
                     })
@@ -142,19 +182,38 @@ fun GamePlayScreen(
                 )
             }
 
-            // 2. Tiny optional FPS pill at bottom-center (non-intrusive)
+            // 2. Real-Time Native Vulkan FPS HUD (top-left, color-coded)
             if (showFpsPill && !isDrawerOpen && !isEditMode) {
+                val fpsInt = liveFps.toInt()
+                val fpsColor = when {
+                    liveFps <= 0.1f -> Color(0xFFB0BEC5)
+                    fpsLimit == 30 && liveFps >= 27f -> Color(0xFF69F0AE)
+                    liveFps >= 50f -> Color(0xFF69F0AE)
+                    liveFps >= 25f -> Color(0xFFFFD54F)
+                    else -> Color(0xFFFF5252)
+                }
+                val fpsText = if (liveFps > 0.1f) {
+                    val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
+                    val capTag = if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
+                    "$fpsInt FPS  $msStr$capTag"
+                } else {
+                    val capTag = if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
+                    "-- FPS$capTag"
+                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp)
-                        .background(Color(0x88000000), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .align(Alignment.TopStart)
+                        .safeDrawingPadding()
+                        .padding(start = 10.dp, top = 6.dp)
+                        .background(Color(0xB80B0D14), RoundedCornerShape(8.dp))
+                        .border(1.dp, fpsColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = gameTitle,
-                        color = Color(0xCCFFFFFF),
-                        fontSize = 10.sp,
+                        text = fpsText,
+                        color = fpsColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
                 }
@@ -268,16 +327,52 @@ fun GamePlayScreen(
 
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
-                    // Section: Display & Logs
-                    Text("DISPLAY & LOGS", color = Color(0xFF9E7BFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    // Section: Display, FPS & Logs
+                    Text("DISPLAY, FPS & LOGS", color = Color(0xFF9E7BFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Show Status / FPS Pill", color = Color.White, fontSize = 13.sp)
-                        Switch(checked = showFpsPill, onCheckedChange = { showFpsPill = it })
+                        Text("Real-Time FPS Counter", color = Color.White, fontSize = 13.sp)
+                        Switch(
+                            checked = showFpsPill,
+                            onCheckedChange = { enabled ->
+                                showFpsPill = enabled
+                                GameConfigManager.setFpsOverlayEnabled(screenCtx, enabled)
+                            }
+                        )
+                    }
+
+                    Text(
+                        "FPS Lock: ${if (fpsLimit > 0) "$fpsLimit FPS" else "Auto (Unlocked)"}",
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(0 to "Auto", 30 to "30", 60 to "60", 120 to "120").forEach { (cap, label) ->
+                            val selected = fpsLimit == cap
+                            Button(
+                                onClick = {
+                                    fpsLimit = cap
+                                    GameConfigManager.setFpsLimit(screenCtx, titleId, cap)
+                                    applySurfaceFrameRate(activeSurfaceRef, cap)
+                                    val msg = if (cap > 0) "FPS Lock -> $cap FPS (Live + VBlank)" else "FPS Lock -> Auto (Unlocked)"
+                                    Toast.makeText(screenCtx, msg, Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(0xFF7C4DFF) else Color(0xFF282B38)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(32.dp)
+                            ) {
+                                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
                     }
 
                     Button(
