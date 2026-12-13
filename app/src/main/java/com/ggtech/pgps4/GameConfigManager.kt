@@ -212,8 +212,8 @@ object GameConfigManager {
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
                 // Always force async + error-only logFilter during gameplay to stop pipe-stall FPS drops
                 txt = replaceToml(txt, "logType", "\"async\"")
-                txt = replaceToml(txt, "logFilter", "\"*:Error\"")
-                txt = replaceToml(txt, "log_filter", "\"*:Error\"")
+                txt = replaceToml(txt, "logFilter", "\"*:Error Loader:Info\"")
+                txt = replaceToml(txt, "log_filter", "\"*:Error Loader:Info\"")
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
         txt = replaceToml(txt, "volumeSlider", "100")
                 file.writeText(txt)

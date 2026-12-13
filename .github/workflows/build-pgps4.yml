@@ -68,6 +68,11 @@ jobs:
             "lib/arm64-v8a/libfile_redirect_hook.so" \
             -d app/src/main/jniLibs/arm64-v8a/
           unzip -o -j "$BACHATA_APK" "assets/drivers/turnip-main-27.0-f2ccbe6-bionic.zip" -d app/src/main/assets/drivers/ || true
+          rm -rf app/src/main/assets/patches/repository/bachata-official /tmp/bachata_patch_repo
+          mkdir -p /tmp/bachata_patch_repo app/src/main/assets/patches/repository
+          unzip -o "$BACHATA_APK" "assets/patches/repository/bachata-official/*" -d /tmp/bachata_patch_repo
+          cp -r /tmp/bachata_patch_repo/assets/patches/repository/bachata-official app/src/main/assets/patches/repository/
+          echo "Bundled official patch repo: $(find app/src/main/assets/patches/repository/bachata-official -type f | wc -l) files"
           python3 - << 'PY'
           import pathlib, struct, subprocess
           p = pathlib.Path("app/src/main/jniLibs/arm64-v8a/libbachata_native_runtime.so")

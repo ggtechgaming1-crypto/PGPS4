@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -469,10 +470,30 @@ private fun SettingSwitchRow(
 fun PatchesSettingsTab(context: Context) {
     val mainAct = context as? MainActivity
     val refreshTick = mainAct?.inbuiltRefreshTick?.value ?: 0
-    var patches by remember(refreshTick) { mutableStateOf(XmlPatchManager.loadPatches(context)) }
-    var updateStatus by remember(refreshTick) { mutableStateOf(XmlPatchManager.getInstalledUpdateStatus("CUSA01715")) }
+    var games by remember(refreshTick) { mutableStateOf(XmlPatchManager.listAvailableGames(context)) }
+    var selectedTitleId by remember(refreshTick) { mutableStateOf(XmlPatchManager.getSelectedTitleId(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+    var patches by remember(refreshTick, selectedTitleId) {
+        mutableStateOf(XmlPatchManager.loadPatchesForGame(context, selectedTitleId))
+    }
+    var presets by remember(refreshTick, selectedTitleId) {
+        mutableStateOf(XmlPatchManager.loadPresetsForGame(context, selectedTitleId))
+    }
+    var isCustom by remember(refreshTick, selectedTitleId) {
+        mutableStateOf(XmlPatchManager.isUsingCustomXml(context, selectedTitleId))
+    }
+    var updateStatus by remember(refreshTick, selectedTitleId) {
+        mutableStateOf(XmlPatchManager.getInstalledUpdateStatus(selectedTitleId))
+    }
     var statusMsg by remember { mutableStateOf("") }
 
+    val selectedGame = games.firstOrNull { it.titleId == selectedTitleId }
+    val filteredGames = remember(games, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) games.take(18)
+        else games.filter { it.title.lowercase().contains(q) || it.titleId.lowercase().contains(q) }.take(25)
+    }
+    val enabledCount = patches.count { it.isEnabled }
 
     Column(
         modifier = Modifier
@@ -483,46 +504,137 @@ fun PatchesSettingsTab(context: Context) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "God of War III XML Patches (${patches.size})",
+                    "Game-Specific XML Patches (${games.size} Games)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "Real shadPS4 MemoryPatcher XML. Requires Game Update 01.02 (CUSA01715-patch folder beside CUSA01715).",
+                    "Active: ${selectedGame?.title ?: selectedTitleId} ($selectedTitleId) | $enabledCount/${patches.size} ON | ${if (isCustom) "Custom XML" else "Official --patch-session"}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                     updateStatus,
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search game or CUSA ID (e.g. CUSA01715, Bloodborne)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    filteredGames.forEach { g ->
+                        val active = g.titleId == selectedTitleId
+                        val label = buildString {
+                            if (g.isInstalledOnDevice) append("* ")
+                            append(g.titleId)
+                            append(" ")
+                            append(g.title.take(18))
+                        }
+                        if (active) {
+                            Button(onClick = {}) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = {
+                                XmlPatchManager.setSelectedTitleId(context, g.titleId)
+                                selectedTitleId = g.titleId
+                                statusMsg = "Selected ${g.title} (${g.titleId})"
+                            }) { Text(label) }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { mainAct?.launchUpdatePatchZipPicker() },
+                        onClick = {
+                            patches = XmlPatchManager.applyMaxFpsHeavyEffectsOff(context, selectedTitleId, include540p = false)
+                            statusMsg = "Max FPS ON: Disabled Motion Blur, Bloom, DoF, SSAO, Shadows + 720p"
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Upload Update (.ZIP)")
+                        Text("Max FPS (720p)")
                     }
+                    Button(
+                        onClick = {
+                            patches = XmlPatchManager.applyMaxFpsHeavyEffectsOff(context, selectedTitleId, include540p = true)
+                            statusMsg = "Ultra Boost ON: Heavy Effects OFF + 540p"
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("540p Boost")
+                    }
+                }
+
+                if (presets.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        presets.forEach { pr ->
+                            OutlinedButton(onClick = {
+                                patches = XmlPatchManager.applyOfficialPreset(context, selectedTitleId, pr)
+                                isCustom = false
+                                statusMsg = "Applied Official Preset: ${pr.name} (${pr.patchIds.size} patches)"
+                            }) {
+                                Text(pr.name.take(26))
+                            }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { mainAct?.launchCustomXmlPatchPicker() },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Upload Patch (.XML)")
+                        Text("Upload .XML")
+                    }
+                    OutlinedButton(
+                        onClick = { mainAct?.launchUpdatePatchZipPicker() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Update .ZIP")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            patches = XmlPatchManager.disableAllForGame(context, selectedTitleId)
+                            statusMsg = "All patches OFF for $selectedTitleId"
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("All OFF")
                     }
                 }
-                Button(
-                    onClick = {
-                        patches = XmlPatchManager.applyRecommendedPreset(context)
-                        statusMsg = "Applied Recommended Glitch-Fix + 720p Preset"
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Apply Recommended Glitch-Fix Preset")
+
+                if (isCustom) {
+                    OutlinedButton(
+                        onClick = {
+                            XmlPatchManager.clearCustomXml(context, selectedTitleId)
+                            isCustom = false
+                            patches = XmlPatchManager.loadPatchesForGame(context, selectedTitleId)
+                            statusMsg = "Switched back to Official Repository for $selectedTitleId"
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Remove Custom XML & Use Official Repo")
+                    }
                 }
+
                 if (statusMsg.isNotEmpty()) {
                     Text(statusMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
@@ -534,16 +646,29 @@ fun PatchesSettingsTab(context: Context) {
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                patches.forEach { entry ->
-                    SettingSwitchRow(
-                        title = entry.name,
-                        subtitle = "AppVer ${entry.appVer} | XML isEnabled=${entry.isEnabled}",
-                        checked = entry.isEnabled,
-                        onCheckedChange = { checked ->
-                            patches = XmlPatchManager.setPatchEnabled(context, entry.name, checked)
-                            statusMsg = "${entry.name} -> ${if (checked) "ON" else "OFF"}"
-                        }
+                if (patches.isEmpty()) {
+                    Text(
+                        "No XML patches found for $selectedTitleId. Tap 'Upload .XML' to import a shadPS4/GoldHEN patch file.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                } else {
+                    patches.forEach { entry ->
+                        SettingSwitchRow(
+                            title = entry.name,
+                            subtitle = buildString {
+                                if (entry.category.isNotBlank()) append("[${entry.category}] ")
+                                append("AppVer ${entry.appVer.ifBlank { "any" }}")
+                                if (entry.author.isNotBlank()) append(" | by ${entry.author}")
+                            },
+                            checked = entry.isEnabled,
+                            onCheckedChange = { checked ->
+                                val key = entry.id.ifBlank { entry.name }
+                                patches = XmlPatchManager.setPatchEnabledForGame(context, selectedTitleId, key, checked)
+                                statusMsg = "${entry.name} -> ${if (checked) "ON" else "OFF"}"
+                            }
+                        )
+                    }
                 }
             }
         }

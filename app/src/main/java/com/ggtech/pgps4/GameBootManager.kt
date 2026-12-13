@@ -235,13 +235,26 @@ object GameBootManager {
             try { GameConfigManager.applyConfigToShadPs4(ctx, bachataStorageRoot, safeId) } catch (_: Throwable) {}
         val (ctrlSock, ctrlContract) = BachataControlServer.start(bachataStorageRoot) { appendBridgeLog(it) }
         BachataControlServer.setTargetRefreshHz(refreshMilliHz / 1000)
-        val argv = arrayOf(
+        val patchPrep = try {
+            XmlPatchManager.preparePatchSessionForBoot(ctx, bachataStorageRoot, safeId, gameDir)
+        } catch (t: Throwable) {
+            appendBridgeLog("[PGPS4-PATCH] Session prep note: ${t.message}")
+            null
+        }
+        patchPrep?.logs?.forEach { appendBridgeLog(it) }
+        val argvList = mutableListOf(
             "shadps4",
             "--bachata-storage-root", bachataStorageRoot.absolutePath,
             "--bachata-socket", ctrlSock,
-            "--bachata-contract", ctrlContract,
-            "--game", ebootFile.absolutePath
+            "--bachata-contract", ctrlContract
         )
+        if (!patchPrep?.sessionPath.isNullOrBlank()) {
+            argvList.add("--patch-session")
+            argvList.add(patchPrep!!.sessionPath!!)
+        }
+        argvList.add("--game")
+        argvList.add(ebootFile.absolutePath)
+        val argv = argvList.toTypedArray()
             BionicRuntimeClient.start(
                 context = ctx,
                 surface = surface,
