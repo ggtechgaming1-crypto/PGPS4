@@ -158,7 +158,17 @@ object GameBootManager {
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
                 "BACHATA_ALSA_SOCKET=${File(runtimeRoot, "audio.sock").absolutePath}",
                 "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
-                "MESA_SHADER_CACHE_MAX_SIZE=2G"
+                "MESA_SHADER_CACHE_MAX_SIZE=2G",
+                "MESA_SHADER_CACHE_DISABLE=false",
+                "MESA_VK_WSI_PRESENT_MODE=mailbox",
+                "FEX_MULTIBLOCK=1",
+                "FEX_TSOENABLED=1",
+                "FEX_HALFBARRIERTSOENABLED=1",
+                "FEX_VECTORTSOENABLED=0",
+                "FEX_DYNAMICL1CACHE=1",
+                "FEX_MAXINST=5000",
+                "FEX_SMCCHECKS=mtrack",
+                "FEX_DISABLETELEMETRY=1"
             )
 
             // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*

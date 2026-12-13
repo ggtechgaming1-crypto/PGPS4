@@ -14,7 +14,7 @@ data class GameConfig(
     val copyGPUBuffers: Boolean = false,
     val readbacks: Boolean = false,
     val nullGpu: Boolean = false,
-    val logType: String = "sync",
+    val logType: String = "async",
     val vblankDivider: Int = 1,
     val resLabel: String = "720p",
     val box64BigBlock: Int = 0,
@@ -46,7 +46,7 @@ object GameConfigManager {
             copyGPUBuffers = p.getBoolean("${k}_copyGPUBuffers", false),
             readbacks = p.getBoolean("${k}_readbacks", false),
             nullGpu = p.getBoolean("${k}_nullGpu", false),
-            logType = p.getString("${k}_logType", "sync") ?: "sync",
+            logType = p.getString("${k}_logType", "async") ?: "async",
             vblankDivider = p.getInt("${k}_vblankDivider", 1),
             resLabel = p.getString("${k}_resLabel", RuntimeEngine.getSavedResolution(context).label) ?: "720p",
             box64BigBlock = p.getInt("${k}_box64BigBlock", 0),
@@ -126,7 +126,7 @@ object GameConfigManager {
                 copyGPUBuffers = false,
                 readbacks = false,
                 nullGpu = false,
-                logType = "sync",
+                logType = "async",
                 vblankDivider = 1,
                 resLabel = "720p",
                 box64BigBlock = 0,
@@ -145,7 +145,7 @@ object GameConfigManager {
                 copyGPUBuffers = false,
                 readbacks = false,
                 nullGpu = false,
-                logType = "sync",
+                logType = "async",
                 vblankDivider = 1,
                 resLabel = "720p",
                 box64BigBlock = 0,
@@ -166,6 +166,8 @@ object GameConfigManager {
 
         val targets = listOf(
             File(runtimeRoot, "config.toml"),
+            File(runtimeRoot, "config/config.toml"),
+            File(runtimeRoot, "shadPS4/config.toml"),
             File(runtimeRoot, ".config/shadPS4/config.toml"),
             File(runtimeRoot, ".local/share/shadPS4/config.toml"),
             File(runtimeRoot, "user/config.toml")
@@ -196,10 +198,22 @@ object GameConfigManager {
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "shouldCopyGPUBuffers", cfg.copyGPUBuffers.toString())
+                val rbMode = if (cfg.readbacks) "1" else "0"
                 txt = replaceToml(txt, "readbacks", cfg.readbacks.toString())
                 txt = replaceToml(txt, "readbackLinearImages", cfg.readbacks.toString())
+                txt = replaceToml(txt, "readbacksMode", rbMode)
+                txt = replaceToml(txt, "readbacks_mode", rbMode)
+                txt = replaceToml(txt, "pipelineCacheEnable", "true")
+                txt = replaceToml(txt, "pipeline_cache_enabled", "true")
+                txt = replaceToml(txt, "pipelineCacheArchive", "false")
+                txt = replaceToml(txt, "pipeline_cache_archived", "false")
+                txt = replaceToml(txt, "presentMode", "\"Mailbox\"")
+                txt = replaceToml(txt, "present_mode", "\"Mailbox\"")
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
-                txt = replaceToml(txt, "logType", "\"${cfg.logType}\"")
+                // Always force async + error-only logFilter during gameplay to stop pipe-stall FPS drops
+                txt = replaceToml(txt, "logType", "\"async\"")
+                txt = replaceToml(txt, "logFilter", "\"*:Error\"")
+                txt = replaceToml(txt, "log_filter", "\"*:Error\"")
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
         txt = replaceToml(txt, "volumeSlider", "100")
                 file.writeText(txt)
