@@ -77,7 +77,6 @@ object OrbisTouchMasks {
     const val SQUARE = 0x8000
 }
 
-@Composable
 private fun applySurfaceFrameRate(surface: Surface?, fpsLimit: Int) {
     if (surface == null || !surface.isValid) return
     try {
