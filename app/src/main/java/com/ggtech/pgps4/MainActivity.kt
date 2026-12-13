@@ -987,9 +987,8 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (_: Throwable) { null }
 
-                val rawFolder = listOfNotNull(
+                val rawFolder = listOfNotNull<String>(
                     probe?.titleId?.takeIf { it.isNotBlank() },
-                    pkg.sfoTitleId?.takeIf { it.isNotBlank() },
                     pkg.detectedTitleId?.takeIf { it.isNotBlank() },
                     pkgFile.nameWithoutExtension
                 ).first().replace(Regex("[^A-Za-z0-9._-]"), "_")
