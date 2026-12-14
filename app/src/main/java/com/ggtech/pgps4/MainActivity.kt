@@ -2,6 +2,8 @@ package com.ggtech.pgps4
 
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
@@ -1461,7 +1463,7 @@ private fun GameIconThumb(
         modifier = Modifier
             .size(boxSize)
             .background(Color(0xFF13223F), RoundedCornerShape(14.dp))
-            .androidx.compose.foundation.border(1.dp, Color(0xFF2E5BFF), RoundedCornerShape(14.dp)),
+            .border(1.dp, Color(0xFF2E5BFF), RoundedCornerShape(14.dp)),
         contentAlignment = androidx.compose.ui.Alignment.Center
     ) {
         if (bmp != null) {
@@ -1471,7 +1473,7 @@ private fun GameIconThumb(
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .androidx.compose.ui.draw.clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
             )
         } else {
             Text(
@@ -1627,7 +1629,7 @@ private fun Pgps4HomeScreen(
                 Box(
                     modifier = Modifier
                         .background(Color(0xFF111A2E), RoundedCornerShape(14.dp))
-                        .androidx.compose.foundation.border(1.dp, Color(0xFF233559), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0xFF233559), RoundedCornerShape(14.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
@@ -1947,7 +1949,7 @@ private fun Pgps4HomeScreen(
                                     ),
                                     shape = RoundedCornerShape(16.dp)
                                 )
-                                .androidx.compose.foundation.border(1.dp, Color(0xFF284B8C), RoundedCornerShape(16.dp))
+                                .border(1.dp, Color(0xFF284B8C), RoundedCornerShape(16.dp))
                                 .padding(12.dp)
                         ) {
                             Row(
@@ -2064,7 +2066,7 @@ private fun Pgps4HomeScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Color(0xFF0F172A), RoundedCornerShape(12.dp))
-                                    .androidx.compose.foundation.border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
                                     .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -2183,7 +2185,7 @@ private fun Pgps4HomeScreen(
                                                     if (isSelected) Color(0xFF15284C) else Color(0xFF0F172A),
                                                     RoundedCornerShape(12.dp)
                                                 )
-                                                .androidx.compose.foundation.border(
+                                                .border(
                                                     1.dp,
                                                     if (isSelected) Color(0xFF38BDF8) else Color(0xFF1E293B),
                                                     RoundedCornerShape(12.dp)
@@ -2236,7 +2238,7 @@ private fun Pgps4HomeScreen(
                                                     if (isSelected) Color(0xFF15284C) else Color(0xFF0F172A),
                                                     RoundedCornerShape(12.dp)
                                                 )
-                                                .androidx.compose.foundation.border(
+                                                .border(
                                                     1.dp,
                                                     if (isSelected) Color(0xFF38BDF8) else Color(0xFF1E293B),
                                                     RoundedCornerShape(12.dp)
