@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 object BachataControlServer {
     private val running = AtomicBoolean(false)
+    private var boundSocket: LocalSocket? = null
     private var serverSocket: LocalServerSocket? = null
     private var clientSocket: LocalSocket? = null
     private var writer: BufferedWriter? = null
@@ -68,9 +69,12 @@ object BachataControlServer {
         try {
             val bindSock = LocalSocket(LocalSocket.SOCKET_STREAM)
             bindSock.bind(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+            try { android.system.Os.chmod(socketPath, 438) } catch (_: Throwable) {}
             android.system.Os.listen(bindSock.fileDescriptor, 8)
+            boundSocket = bindSock
             val srv = LocalServerSocket(bindSock.fileDescriptor)
             serverSocket = srv
+            onLog("[PGPS4-CTRL] Listening on $socketPath (exists=${sockFile.exists()})")
             acceptThread = Thread({
                 while (running.get()) {
                     try {
@@ -105,8 +109,11 @@ object BachataControlServer {
                                 pushDisplayRefresh()
                             }
                         }
-                    } catch (_: Throwable) {
-                        if (running.get()) Thread.sleep(100)
+                    } catch (t: Throwable) {
+                        if (running.get()) {
+                            onLog("[PGPS4-CTRL] Accept loop note: ${t.message}")
+                            Thread.sleep(100)
+                        }
                     }
                 }
             }, "PGPS4-CtrlSrv").apply { isDaemon = true; start() }
@@ -217,9 +224,11 @@ object BachataControlServer {
             try { writer?.close() } catch (_: Throwable) {}
             try { clientSocket?.close() } catch (_: Throwable) {}
             try { serverSocket?.close() } catch (_: Throwable) {}
+            try { boundSocket?.close() } catch (_: Throwable) {}
             writer = null
             clientSocket = null
             serverSocket = null
+            boundSocket = null
         }
     }
 }
