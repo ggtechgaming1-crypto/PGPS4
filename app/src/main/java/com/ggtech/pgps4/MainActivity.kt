@@ -389,8 +389,23 @@ class MainActivity : ComponentActivity() {
             requestStoragePermission()
         }
 
+        val pgps4ConsoleColors = androidx.compose.material3.darkColorScheme(
+            primary = Color(0xFF1E88E5),
+            onPrimary = Color.White,
+            primaryContainer = Color(0xFF0D2B52),
+            onPrimaryContainer = Color(0xFFD6E8FF),
+            secondary = Color(0xFF38BDF8),
+            onSecondary = Color(0xFF041322),
+            background = Color(0xFF070B14),
+            onBackground = Color(0xFFF1F5F9),
+            surface = Color(0xFF0F172A),
+            onSurface = Color(0xFFF1F5F9),
+            surfaceVariant = Color(0xFF162038),
+            onSurfaceVariant = Color(0xFFA5B4CF),
+            outline = Color(0xFF2A3B5C)
+        )
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = pgps4ConsoleColors) {
                 val playingBin = playingBinState.value
                 if (!hasPermissionState.value) {
                     StoragePermissionGateScreen(
@@ -1426,10 +1441,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun GameIconThumb(iconPath: String?) {
-    if (iconPath == null) return
+private fun GameIconThumb(
+    iconPath: String?,
+    boxSize: androidx.compose.ui.unit.Dp = 82.dp,
+    fallbackTag: String = "PS4"
+) {
     val bmp = remember(iconPath) {
-        try {
+        if (iconPath == null) null
+        else try {
             val f = File(iconPath)
             if (f.exists() && f.isFile) {
                 BitmapFactory.decodeFile(iconPath, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
@@ -1438,8 +1457,30 @@ private fun GameIconThumb(iconPath: String?) {
             null
         }
     }
-    if (bmp != null) {
-        Image(bitmap = bmp, contentDescription = "Game Icon", modifier = Modifier.size(56.dp))
+    Box(
+        modifier = Modifier
+            .size(boxSize)
+            .background(Color(0xFF13223F), RoundedCornerShape(14.dp))
+            .androidx.compose.foundation.border(1.dp, Color(0xFF2E5BFF), RoundedCornerShape(14.dp)),
+        contentAlignment = androidx.compose.ui.Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Game Cover",
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .androidx.compose.ui.draw.clip(RoundedCornerShape(14.dp))
+            )
+        } else {
+            Text(
+                text = fallbackTag,
+                color = Color(0xFF60A5FA),
+                fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
     }
 }
 
@@ -1542,18 +1583,61 @@ private fun Pgps4HomeScreen(
     var showConfigJson by remember { mutableStateOf(false) }
     var logMode by remember { mutableStateOf("system") }
     var gamesSubView by remember { mutableStateOf("list") }
+    var showTechDetails by remember { mutableStateOf(false) }
 
-    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color(0xFF070B14)
+    ) { innerPadding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(text = "PGPS4 (ARM64 + FEX)", style = MaterialTheme.typography.headlineSmall)
             val headerCtx = androidx.compose.ui.platform.LocalContext.current
             val headerTick = (headerCtx as? MainActivity)?.inbuiltRefreshTick?.value ?: 0
-            val inbuiltSummary = remember(headerTick, vfsState) { RuntimeEngine.getInbuiltStatusSummary(headerCtx) }
-            Text(text = inbuiltSummary, style = MaterialTheme.typography.bodySmall)
-            Text(text = vfsState?.summaryLine() ?: "VFS:Pending", style = MaterialTheme.typography.bodySmall)
+            val drvBadge = remember(headerTick) {
+                val d = if (RuntimeEngine.getDriverMode(headerCtx) == "turnip") "Turnip" else "System"
+                val r = RuntimeEngine.getSavedResolution(headerCtx).label
+                "$d • $r"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 5.dp, height = 22.dp)
+                            .background(Color(0xFF1E88E5), RoundedCornerShape(3.dp))
+                    )
+                    Text(
+                        text = "PGPS4",
+                        color = Color.White,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF111A2E), RoundedCornerShape(14.dp))
+                        .androidx.compose.foundation.border(1.dp, Color(0xFF233559), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = drvBadge,
+                        color = Color(0xFF7DD3FC),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    )
+                }
+            }
 
             Pgps4TabBar(
                 activeSection = activeSection,
@@ -1832,150 +1916,354 @@ private fun Pgps4HomeScreen(
                 }
 
                 else -> {
-                    Text(text = "Source: $folderLabel", style = MaterialTheme.typography.bodySmall)
-                    if (selectedPkg != null) {
-                        val iconPath = findExtractedIconPath(selectedPkg)
-                        val titleLine = selectedPkg.sfoTitle ?: selectedPkg.detectedTitleId ?: "No Title/CUSA"
-                        val verPart = listOfNotNull(
-                            selectedPkg.sfoAppVer?.let { "v$it" },
-                            selectedPkg.sfoCategory,
-                            selectedPkg.sfoSystemVer?.let { "fw:$it" }
-                        ).joinToString(" | ")
-                        val boundsTag = if (selectedPkg.tableOffsetInBounds) "off:OK" else "off:OOB"
-                        val stateTag = when {
-                            selectedPkg.sizeBytes <= 0L -> "Empty(0B)"
-                            selectedPkg.isTruncatedHeader -> "Truncated(<4B)"
-                            selectedPkg.isCntPkg -> "CNT ($boundsTag, ${selectedPkg.parsedEntries.size} tbl)"
-                            else -> "Non-CNT"
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GameIconThumb(iconPath)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(text = "PKG [$stateTag]: $titleLine (${selectedPkg.formattedSize()})", style = MaterialTheme.typography.bodySmall)
-                                if (selectedPkg.contentId != null || verPart.isNotEmpty()) {
-                                    Text(text = listOfNotNull(selectedPkg.contentId, verPart.ifEmpty { null }).joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                    val activeIcon = inspectedBin?.iconPath ?: findExtractedIconPath(selectedPkg)
+                    val activeTitle = inspectedBin?.sfoTitle
+                        ?: selectedPkg?.sfoTitle
+                        ?: inspectedBin?.sfoTitleId
+                        ?: selectedPkg?.detectedTitleId
+                        ?: inspectedBin?.name
+                        ?: selectedPkg?.name
+                        ?: "Select a Game"
+                    val activeSub = listOfNotNull(
+                        inspectedBin?.sfoTitleId ?: selectedPkg?.detectedTitleId,
+                        selectedPkg?.sfoAppVer?.let { "v$it" },
+                        inspectedBin?.formattedSize() ?: selectedPkg?.formattedSize()
+                    ).joinToString(" • ").ifEmpty { "Ready" }
+                    val canPlay = inspectedBin != null && inspectedBin.filePath != null
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Hero Console Banner: Icon + Title + PLAY button side-by-side (visible in both Portrait & Landscape)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(Color(0xFF0E1B36), Color(0xFF13264D), Color(0xFF0C1529))
+                                    ),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .androidx.compose.foundation.border(1.dp, Color(0xFF284B8C), RoundedCornerShape(16.dp))
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GameIconThumb(
+                                    iconPath = activeIcon,
+                                    boxSize = 84.dp,
+                                    fallbackTag = "PGPS4"
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = activeTitle,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = activeSub,
+                                        color = Color(0xFF93C5FD),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                    ) {
+                                        if (canPlay) {
+                                            Button(
+                                                onClick = onPlaySelectedGame,
+                                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF0070F3),
+                                                    contentColor = Color.White
+                                                ),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "▶ PLAY",
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
+                                        } else if (selectedPkg != null && selectedPkg.filePath != null) {
+                                            Button(
+                                                onClick = onInstallPkg,
+                                                enabled = !pkgInstallActive,
+                                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF0070F3),
+                                                    contentColor = Color.White
+                                                ),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (pkgInstallActive) "Installing..." else "Install PKG",
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        androidx.compose.material3.OutlinedButton(
+                                            onClick = { showTechDetails = !showTechDetails },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = if (showTechDetails) "Hide Info" else "Details",
+                                                color = Color(0xFFCBD5E1),
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (inspectedBin != null) {
-                        val hleReport = remember(inspectedBin.detectedModules) { Ps4HleRegistry.analyzeModules(inspectedBin.detectedModules) }
-                        val vfsMatch = remember(inspectedBin.detectedModules, vfsState?.installedModules) {
-                            Ps4VfsManager.matchBinaryImports(inspectedBin.detectedModules, vfsState?.installedModules ?: emptyList())
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GameIconThumb(inspectedBin.iconPath)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                val binLabel = inspectedBin.sfoTitle ?: inspectedBin.name
-                                Text(text = "ELF/SELF: $binLabel | ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType} | CRC:${inspectedBin.headerCrc32Hex}", style = MaterialTheme.typography.bodySmall)
-                                Text(text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | Dyn:${inspectedBin.dynamicTagsCount} | NIDs:${matchedNids.size}", style = MaterialTheme.typography.bodySmall)
-                                Text(text = "Load:${inspectedBin.formattedLoadFootprint()} | $vfsMatch", style = MaterialTheme.typography.bodySmall)
-                                Text(text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}", style = MaterialTheme.typography.bodySmall)
-                                Text(text = "Loader: $elfLoaderResult", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (inspectedBin != null && inspectedBin.filePath != null) {
-                            Button(onClick = onPlaySelectedGame) { Text("Play Game") }
-                            Button(onClick = onRunGuestLoaderDryRun) { Text("Load FSELF") }
-                        }
-                        Button(onClick = onSelectFolderClick) { Text("Folder") }
-                        Button(onClick = onImportPkgClick) { Text("Import PKG") }
-                        Button(onClick = onPickElfClick) { Text("Inspect ELF/SELF") }
-                        Button(onClick = { gamesSubView = if (gamesSubView == "nids") "list" else "nids" }) {
-                            Text(if (gamesSubView == "nids") "Hide NIDs" else "Orbis NIDs")
-                        }
-                        if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
-                            Button(onClick = { gamesSubView = if (gamesSubView == "segs") "list" else "segs" }) {
-                                Text(if (gamesSubView == "segs") "Hide Segs" else "ELF Segs")
-                            }
-                        }
-                        if (selectedPkg != null && selectedPkg.filePath != null) {
-                            Button(onClick = onInstallPkg, enabled = !pkgInstallActive) {
-                                Text(if (pkgInstallActive) "Installing..." else "Install PKG")
-                            }
-                            if (pkgInstallActive) {
-                                Button(onClick = onCancelPkgInstall) { Text("Cancel") }
-                            }
-                            Button(onClick = onExtractPkgMeta, enabled = !pkgInstallActive) { Text("Extract Meta") }
-                            Button(onClick = { gamesSubView = if (gamesSubView == "entries") "list" else "entries" }) {
-                                Text(if (gamesSubView == "entries") "Hide Table" else "Entries")
-                            }
-                            Button(onClick = onDeleteSelectedPkg) { Text("Delete") }
-                        }
-                        Button(onClick = onRefreshAll) { Text("Refresh") }
-                    }
-
-                    when (gamesSubView) {
-                        "nids" -> {
-                            val listToShow = if (matchedNids.isNotEmpty()) matchedNids else Ps4NidResolver.knownNidTable
-                            val headerMsg = if (matchedNids.isNotEmpty()) {
-                                "Matched PS4 NIDs in binary (${matchedNids.size}):"
-                            } else {
-                                "Core Orbis HLE NID Table (${listToShow.size} APIs):"
-                            }
-                            Text(text = headerMsg, style = MaterialTheme.typography.bodySmall)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(listToShow) { nid ->
-                                    Text(text = "${nid.nid} -> ${nid.symbol} [${nid.subsystem}]", style = MaterialTheme.typography.bodySmall)
+                        // PKG Install Progress Banner (only shown while installing)
+                        if (pkgInstallActive || pkgInstallStatus.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF121D36), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(text = pkgInstallStatus, color = Color(0xFF93C5FD), style = MaterialTheme.typography.bodySmall)
+                                if (pkgInstallActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .background(Color(0x33FFFFFF), RoundedCornerShape(3.dp))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(pkgInstallProgress.coerceIn(0.02f, 1f))
+                                                .height(6.dp)
+                                                .background(Color(0xFF38BDF8), RoundedCornerShape(3.dp))
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        "segs" -> {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(inspectedBin?.segments ?: emptyList()) { seg ->
-                                    Text(text = "• ${seg.summary()}", style = MaterialTheme.typography.bodySmall)
+                        // Optional Technical Info (hidden by default so screen stays clean)
+                        if (showTechDetails) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0F172A), RoundedCornerShape(12.dp))
+                                    .androidx.compose.foundation.border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(text = "Source: $folderLabel", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                                if (inspectedBin != null) {
+                                    val hleReport = remember(inspectedBin.detectedModules) { Ps4HleRegistry.analyzeModules(inspectedBin.detectedModules) }
+                                    val vfsMatch = remember(inspectedBin.detectedModules, vfsState?.installedModules) {
+                                        Ps4VfsManager.matchBinaryImports(inspectedBin.detectedModules, vfsState?.installedModules ?: emptyList())
+                                    }
+                                    Text(text = "Binary: ${inspectedBin.format} | ${inspectedBin.elfMachine}/${inspectedBin.elfType} | CRC:${inspectedBin.headerCrc32Hex}", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                    Text(text = "Entry:${inspectedBin.entryPointHex} | Segs:${inspectedBin.segments.size}/${inspectedBin.programHeaders} | NIDs:${matchedNids.size}", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                    Text(text = "Load:${inspectedBin.formattedLoadFootprint()} | $vfsMatch", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                    Text(text = "HLE(${hleReport.totalDetected}): ${hleReport.summaryLine()}", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                }
+                                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (canPlay) {
+                                        androidx.compose.material3.OutlinedButton(onClick = onRunGuestLoaderDryRun) { Text("Load FSELF") }
+                                    }
+                                    androidx.compose.material3.OutlinedButton(onClick = onPickElfClick) { Text("Inspect ELF") }
+                                    androidx.compose.material3.OutlinedButton(onClick = { gamesSubView = if (gamesSubView == "nids") "list" else "nids" }) {
+                                        Text(if (gamesSubView == "nids") "Hide NIDs" else "NIDs")
+                                    }
+                                    if (inspectedBin != null && inspectedBin.segments.isNotEmpty()) {
+                                        androidx.compose.material3.OutlinedButton(onClick = { gamesSubView = if (gamesSubView == "segs") "list" else "segs" }) {
+                                            Text(if (gamesSubView == "segs") "Hide Segs" else "Segs")
+                                        }
+                                    }
+                                    if (selectedPkg != null && selectedPkg.filePath != null) {
+                                        androidx.compose.material3.OutlinedButton(onClick = onExtractPkgMeta, enabled = !pkgInstallActive) { Text("Extract Meta") }
+                                        androidx.compose.material3.OutlinedButton(onClick = { gamesSubView = if (gamesSubView == "entries") "list" else "entries" }) {
+                                            Text(if (gamesSubView == "entries") "Hide Table" else "Entries")
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        "entries" -> {
-                            val entries = selectedPkg?.parsedEntries ?: emptyList()
-                            if (entries.isEmpty()) {
-                                Text(text = "Koi parsed CNT entries nahi mili.", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    items(entries) { entry ->
+                        // Clean Action Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.OutlinedButton(onClick = onSelectFolderClick) { Text("Folder") }
+                            androidx.compose.material3.OutlinedButton(onClick = onImportPkgClick) { Text("Import PKG") }
+                            if (selectedPkg != null && selectedPkg.filePath != null) {
+                                androidx.compose.material3.OutlinedButton(onClick = onInstallPkg, enabled = !pkgInstallActive) {
+                                    Text(if (pkgInstallActive) "Installing..." else "Install PKG")
+                                }
+                                if (pkgInstallActive) {
+                                    androidx.compose.material3.OutlinedButton(onClick = onCancelPkgInstall) { Text("Cancel") }
+                                }
+                                androidx.compose.material3.OutlinedButton(onClick = onDeleteSelectedPkg) { Text("Delete PKG") }
+                            }
+                            androidx.compose.material3.OutlinedButton(onClick = onRefreshAll) { Text("Refresh") }
+                        }
+
+                        // Game Library Shelf
+                        when (gamesSubView) {
+                            "nids" -> {
+                                val listToShow = if (matchedNids.isNotEmpty()) matchedNids else Ps4NidResolver.knownNidTable
+                                Text(text = "PS4 NIDs (${listToShow.size}):", color = Color(0xFF93C5FD), style = MaterialTheme.typography.bodySmall)
+                                listToShow.take(80).forEach { nid ->
+                                    Text(text = "${nid.nid} -> ${nid.symbol} [${nid.subsystem}]", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            "segs" -> {
+                                (inspectedBin?.segments ?: emptyList()).forEach { seg ->
+                                    Text(text = "• ${seg.summary()}", color = Color(0xFFCBD5E1), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            "entries" -> {
+                                val entries = selectedPkg?.parsedEntries ?: emptyList()
+                                if (entries.isEmpty()) {
+                                    Text(text = "No parsed CNT entries.", color = Color(0xFF94A3B8), style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    entries.forEach { entry ->
                                         Text(
                                             text = "${entry.idHex()} ${entry.knownName} — off:0x${java.lang.Long.toHexString(entry.offset)} (${entry.size}B)",
+                                            color = Color(0xFFCBD5E1),
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     }
                                 }
                             }
-                        }
-
-                        else -> {
-                            if (pkgItems.isEmpty() && unpackedGames.isEmpty()) {
-                                Text(text = "Koi PKG ya unpacked eboot.bin nahi mila. Folder se /sdcard/games ya CUSA folder choose karo.")
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(unpackedGames) { bin ->
-                                        val titlePart = bin.sfoTitle ?: bin.sfoTitleId ?: bin.name
+                            else -> {
+                                Text(
+                                    text = "LIBRARY (${unpackedGames.size + pkgItems.size})",
+                                    color = Color(0xFF94A3B8),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                                if (pkgItems.isEmpty() && unpackedGames.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(Color(0xFF0F172A), RoundedCornerShape(12.dp))
+                                            .padding(14.dp)
+                                    ) {
                                         Text(
-                                            text = "• [eboot] $titlePart (${bin.formattedSize()}) [${bin.format}, ${bin.elfMachine}/${bin.elfType}, ${bin.segments.size} segs]",
-                                            modifier = Modifier.clickable { onSelectBin(bin) }
+                                            text = "No games found. Tap 'Folder' or 'Import PKG' to add PS4 games.",
+                                            color = Color(0xFF94A3B8),
+                                            style = MaterialTheme.typography.bodySmall
                                         )
                                     }
-                                    items(pkgItems) { pkg ->
-                                        val titlePart = pkg.sfoTitle ?: pkg.detectedTitleId
-                                        val idPart = titlePart?.let { " | $it" } ?: ""
-                                        val activeMark = if (selectedPkg?.name == pkg.name) "[Selected] " else ""
-                                        val boundsTag = if (pkg.tableOffsetInBounds) "OK" else "OOB"
-                                        val headerLabel = when {
-                                            pkg.sizeBytes <= 0L -> "Empty$idPart"
-                                            pkg.isTruncatedHeader -> "Truncated(<4B)$idPart"
-                                            pkg.isCntPkg -> "CNT e:${pkg.entryCount} off:0x${java.lang.Long.toHexString(pkg.tableOffset)}($boundsTag)$idPart"
-                                            else -> "Non-CNT ${pkg.magicHex}$idPart"
+                                } else {
+                                    unpackedGames.forEach { bin ->
+                                        val isSelected = inspectedBin?.filePath == bin.filePath
+                                        val titlePart = bin.sfoTitle ?: bin.sfoTitleId ?: bin.name
+                                        val subPart = listOfNotNull(bin.sfoTitleId, bin.formattedSize(), "Ready").joinToString(" • ")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (isSelected) Color(0xFF15284C) else Color(0xFF0F172A),
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .androidx.compose.foundation.border(
+                                                    1.dp,
+                                                    if (isSelected) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { onSelectBin(bin) }
+                                                .padding(10.dp),
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            GameIconThumb(iconPath = bin.iconPath, boxSize = 48.dp, fallbackTag = "GAME")
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = titlePart,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = subPart,
+                                                    color = Color(0xFF94A3B8),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            if (isSelected && bin.filePath != null) {
+                                                Button(
+                                                    onClick = onPlaySelectedGame,
+                                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                                        containerColor = Color(0xFF0070F3),
+                                                        contentColor = Color.White
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("▶", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                                                }
+                                            }
                                         }
-                                        Text(
-                                            text = "• $activeMark${pkg.name} — ${pkg.formattedSize()} [$headerLabel]",
-                                            modifier = Modifier.clickable { onSelectPkg(pkg) }
-                                        )
+                                    }
+                                    pkgItems.forEach { pkg ->
+                                        val isSelected = selectedPkg?.name == pkg.name
+                                        val titlePart = pkg.sfoTitle ?: pkg.detectedTitleId ?: pkg.name
+                                        val subPart = listOfNotNull(pkg.detectedTitleId, pkg.formattedSize(), "PKG").joinToString(" • ")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    if (isSelected) Color(0xFF15284C) else Color(0xFF0F172A),
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .androidx.compose.foundation.border(
+                                                    1.dp,
+                                                    if (isSelected) Color(0xFF38BDF8) else Color(0xFF1E293B),
+                                                    RoundedCornerShape(12.dp)
+                                                )
+                                                .clickable { onSelectPkg(pkg) }
+                                                .padding(10.dp),
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            GameIconThumb(iconPath = findExtractedIconPath(pkg), boxSize = 48.dp, fallbackTag = "PKG")
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = titlePart,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = subPart,
+                                                    color = Color(0xFF94A3B8),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

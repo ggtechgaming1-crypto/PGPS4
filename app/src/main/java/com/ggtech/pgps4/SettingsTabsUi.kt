@@ -1,8 +1,12 @@
 package com.ggtech.pgps4
 
 import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,34 +28,41 @@ fun Pgps4TabBar(
         "games" to "Games ($gamesCount)",
         "patches" to "Patches",
         "graphics" to "Graphics",
-        "system" to "Audio/Sys",
-        "fex" to "FEX/VFS",
-        "pad" to "Controls ($padsCount)",
-        "gpu" to "GPU Test",
+        "system" to "System",
+        "fex" to "FEX",
+        "pad" to "Pad ($padsCount)",
+        "gpu" to "GPU",
         "logs" to "Logs"
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         tabs.forEach { (id, label) ->
             val selected = activeSection == id
-            if (selected) {
-                Button(
-                    onClick = { onChangeSection(id) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(label, fontWeight = FontWeight.Bold)
-                }
-            } else {
-                OutlinedButton(
-                    onClick = { onChangeSection(id) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(label)
-                }
+            val bg = if (selected) androidx.compose.ui.graphics.Color(0xFF0066CC)
+                     else androidx.compose.ui.graphics.Color(0xFF131B2E)
+            val borderCol = if (selected) androidx.compose.ui.graphics.Color(0xFF4DA3FF)
+                            else androidx.compose.ui.graphics.Color(0xFF23314D)
+            val textCol = if (selected) androidx.compose.ui.graphics.Color.White
+                          else androidx.compose.ui.graphics.Color(0xFFA8B8D8)
+            Box(
+                modifier = Modifier
+                    .background(bg, RoundedCornerShape(20.dp))
+                    .border(1.dp, borderCol, RoundedCornerShape(20.dp))
+                    .clickable { onChangeSection(id) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = textCol,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
+                )
             }
         }
     }
