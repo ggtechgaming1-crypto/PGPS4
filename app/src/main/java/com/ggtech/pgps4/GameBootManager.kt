@@ -34,44 +34,228 @@ object GameBootManager {
     private var lastPressedButtons: Set<String> = emptySet()
 
     private val logLock = Any()
-    private val bridgeLogs = java.util.ArrayDeque<String>(320)
+    private val mainSystemLogs = java.util.ArrayDeque<String>(640)
+    private val gpuDriverLogs = java.util.ArrayDeque<String>(320)
+    private val gpuLogVersion = java.util.concurrent.atomic.AtomicLong(1L)
+    private val ansiEscapeRegex = Regex("\u001B\\[[;\\d]*[A-Za-z]")
+    @Volatile private var mainSystemLogEnabled: Boolean = false
+    @Volatile private var gpuDriverLogEnabled: Boolean = false
     @Volatile private var sessionLogOut: java.io.FileOutputStream? = null
+    @Volatile private var sessionLogOpenAttempted: Boolean = false
+    private var lastGpuLineRaw: String = ""
+    private var lastGpuRepeatCount: Int = 1
 
-    private fun resetSessionLogFile() {
+    private fun openSessionLogFileLocked(truncate: Boolean) {
         try { sessionLogOut?.close() } catch (_: Throwable) {}
+        sessionLogOut = null
+        sessionLogOpenAttempted = true
+        if (!mainSystemLogEnabled) return
         sessionLogOut = try {
             val dir = java.io.File("/storage/emulated/0/PGPS4")
             dir.mkdirs()
-            java.io.FileOutputStream(java.io.File(dir, "last_session.log"), false)
+            java.io.FileOutputStream(java.io.File(dir, "last_session.log"), !truncate)
         } catch (_: Throwable) {
             null
         }
     }
+
+    private fun resetSessionLogFile() {
+        synchronized(logLock) {
+            openSessionLogFileLocked(truncate = true)
+        }
+    }
+
     private val framePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val renderedFrames = AtomicInteger(0)
 
     fun bindContext(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
+        mainSystemLogEnabled = GameConfigManager.isMainSystemLogEnabled(app)
+        gpuDriverLogEnabled = GameConfigManager.isGpuDriverLogEnabled(app)
+        gpuLogVersion.incrementAndGet()
     }
 
-    private fun appendBridgeLog(line: String) {
+    fun isMainSystemLogEnabled(): Boolean = mainSystemLogEnabled
+
+    fun isGpuDriverLogEnabled(): Boolean = gpuDriverLogEnabled
+
+    fun getGpuLogVersion(): Long = gpuLogVersion.get()
+
+    fun setMainSystemLogEnabled(enabled: Boolean) {
+        mainSystemLogEnabled = enabled
         synchronized(logLock) {
-            bridgeLogs.addLast(line)
-            while (bridgeLogs.size > 300) {
-                bridgeLogs.removeFirst()
+            if (!enabled) {
+                try { sessionLogOut?.close() } catch (_: Throwable) {}
+                sessionLogOut = null
+                sessionLogOpenAttempted = false
+            } else {
+                sessionLogOpenAttempted = false
             }
+        }
+    }
+
+    fun setGpuDriverLogEnabled(enabled: Boolean) {
+        gpuDriverLogEnabled = enabled
+        gpuLogVersion.incrementAndGet()
+    }
+
+    fun clearMainSystemLogs() {
+        synchronized(logLock) {
+            mainSystemLogs.clear()
+            try { sessionLogOut?.close() } catch (_: Throwable) {}
+            sessionLogOut = null
+            sessionLogOpenAttempted = false
             try {
-                sessionLogOut?.write((line + "\n").toByteArray(Charsets.UTF_8))
+                java.io.File("/storage/emulated/0/PGPS4/last_session.log").delete()
             } catch (_: Throwable) {}
         }
     }
 
-    fun getBridgeLogText(): String {
+    fun clearGpuDriverLogs() {
         synchronized(logLock) {
-            return if (bridgeLogs.isEmpty()) "[PGPS4] Waiting for Vortek + ARM64-FEX logs..."
-            else bridgeLogs.joinToString("\n")
+            gpuDriverLogs.clear()
+            lastGpuLineRaw = ""
+            lastGpuRepeatCount = 1
+        }
+        gpuLogVersion.incrementAndGet()
+    }
+
+    private fun stripAnsi(line: String): String {
+        return if (line.indexOf('\u001B') >= 0) ansiEscapeRegex.replace(line, "") else line
+    }
+
+    private fun isGpuOrDriverLogLine(clean: String): Boolean {
+        if (clean.isBlank()) return false
+        if (clean.contains("[Kernel.Fs]") ||
+            clean.contains("[Lib.AudioOut]") ||
+            clean.contains("[GGPS4-AUDIO]") ||
+            clean.contains("[PGPS4-AUDIO]") ||
+            clean.contains("[Lib.Pad]") ||
+            clean.contains("BACHATA_INPUT") ||
+            clean.contains("[Lib.VideoOut]") ||
+            clean.contains("sceVideoOutSubmitFlip") ||
+            clean.contains("[Kernel.Pthread]") ||
+            clean.contains("[Kernel.Event]") ||
+            clean.contains("[Lib.SysModule]") ||
+            clean.contains("[Lib.Np") ||
+            clean.contains("[Lib.Net]") ||
+            clean.contains("[Lib.Http]") ||
+            clean.contains("[Lib.Ssl2]") ||
+            clean.contains("[Lib.Ajm]") ||
+            clean.contains("[Lib.UserService]") ||
+            clean.contains("[Lib.AppContent]") ||
+            clean.contains("[Lib.SystemService]") ||
+            clean.contains("Skipped ") ||
+            (clean.contains("EVENT Frame") && !clean.contains("EVENT FrameGen"))
+        ) {
+            return false
+        }
+        return clean.contains("[Render.Vulkan]") ||
+            clean.contains("[Render]") ||
+            clean.contains("[PGPS4-FG]") ||
+            clean.contains("[PGPS4-FPS]") ||
+            clean.contains("[PGPS4-DISPLAY]") ||
+            clean.contains("EVENT FrameGen") ||
+            clean.contains("Vulkan", ignoreCase = true) ||
+            clean.contains("Turnip", ignoreCase = true) ||
+            clean.contains("freedreno", ignoreCase = true) ||
+            clean.contains("Adreno", ignoreCase = true) ||
+            clean.contains("VK_ERROR", ignoreCase = true) ||
+            clean.contains("DEVICE_LOST", ignoreCase = true) ||
+            clean.contains("device lost", ignoreCase = true) ||
+            clean.contains("pipeline_cache", ignoreCase = true) ||
+            clean.contains("texture_cache", ignoreCase = true) ||
+            clean.contains("buffer_cache", ignoreCase = true) ||
+            clean.contains("shader", ignoreCase = true) ||
+            clean.contains("CopyRtToAlias") ||
+            clean.contains("CB_SWAP") ||
+            clean.contains("CheckUntrackedEdges") ||
+            clean.contains("readback", ignoreCase = true) ||
+            clean.contains("FmaskDecompress") ||
+            clean.contains("ZeroFG", ignoreCase = true) ||
+            clean.contains("LSFG", ignoreCase = true) ||
+            clean.contains("Swapchain", ignoreCase = true) ||
+            clean.contains("VMA ", ignoreCase = true) ||
+            clean.contains("CMDPOOL") ||
+            clean.contains("Assertion Failed", ignoreCase = true) ||
+            clean.contains("Rejecting ") ||
+            clean.contains("Skipping dispatch") ||
+            clean.contains("Process exited") ||
+            clean.contains("[PGPS4-BIONIC] ERROR") ||
+            clean.contains("[PGPS4-BIONIC] EXCEPTION")
+    }
+
+    private fun appendBridgeLog(line: String) {
+        val wantMain = mainSystemLogEnabled
+        val wantGpu = gpuDriverLogEnabled
+        if (!wantMain && !wantGpu) return
+
+        val clean = stripAnsi(line).trimEnd()
+        if (clean.isEmpty()) return
+
+        var gpuUpdated = false
+        synchronized(logLock) {
+            if (wantMain) {
+                mainSystemLogs.addLast(clean)
+                while (mainSystemLogs.size > 600) {
+                    mainSystemLogs.removeFirst()
+                }
+                if (sessionLogOut == null && !sessionLogOpenAttempted) {
+                    openSessionLogFileLocked(truncate = false)
+                }
+                try {
+                    sessionLogOut?.write((clean + "\n").toByteArray(Charsets.UTF_8))
+                } catch (_: Throwable) {}
+            }
+            if (wantGpu && isGpuOrDriverLogLine(clean)) {
+                if (clean == lastGpuLineRaw && gpuDriverLogs.isNotEmpty()) {
+                    lastGpuRepeatCount++
+                    gpuDriverLogs.removeLast()
+                    gpuDriverLogs.addLast("$clean  [x$lastGpuRepeatCount]")
+                } else {
+                    lastGpuLineRaw = clean
+                    lastGpuRepeatCount = 1
+                    gpuDriverLogs.addLast(clean)
+                    while (gpuDriverLogs.size > 300) {
+                        gpuDriverLogs.removeFirst()
+                    }
+                }
+                gpuUpdated = true
+            }
+        }
+        if (gpuUpdated) {
+            gpuLogVersion.incrementAndGet()
         }
     }
+
+    fun getMainSystemLogText(): String {
+        synchronized(logLock) {
+            if (mainSystemLogs.isEmpty()) {
+                return if (mainSystemLogEnabled) {
+                    "[MAIN LOG: ON] Waiting for full system/boot logs..."
+                } else {
+                    "[MAIN LOG: OFF] 0% CPU load. Enable 'Main System Log' toggle above to capture full boot, kernel, audio, FEX & GPU logs."
+                }
+            }
+            return mainSystemLogs.joinToString("\n")
+        }
+    }
+
+    fun getGpuDriverLogText(): String {
+        synchronized(logLock) {
+            if (gpuDriverLogs.isEmpty()) {
+                return if (gpuDriverLogEnabled) {
+                    "[GPU/DRIVER LOG: ON] Listening for Vulkan, Turnip/Adreno driver, shader stutter, readback & ZeroFG events..."
+                } else {
+                    "[GPU/DRIVER LOG: OFF] 0% CPU load. Enable 'GPU & Driver Log' toggle in Sidebar or Main Logs tab to capture graphic glitches & stutters."
+                }
+            }
+            return gpuDriverLogs.joinToString("\n")
+        }
+    }
+
+    fun getBridgeLogText(): String = getGpuDriverLogText()
 
     fun startSession(
         bin: Ps4BinaryInfo,
@@ -94,7 +278,16 @@ object GameBootManager {
 
         val sessionDir = File(pgps4Root, "sessions/$safeId").apply { mkdirs() }
         activeSurface = surface
-        synchronized(logLock) { bridgeLogs.clear() }
+        mainSystemLogEnabled = GameConfigManager.isMainSystemLogEnabled(ctx)
+        gpuDriverLogEnabled = GameConfigManager.isGpuDriverLogEnabled(ctx)
+        synchronized(logLock) {
+            mainSystemLogs.clear()
+            gpuDriverLogs.clear()
+            lastGpuLineRaw = ""
+            lastGpuRepeatCount = 1
+            sessionLogOpenAttempted = false
+        }
+        gpuLogVersion.incrementAndGet()
         lastPressedButtons = emptySet()
         renderedFrames.set(0)
 

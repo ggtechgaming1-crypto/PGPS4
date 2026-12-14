@@ -424,6 +424,30 @@ fun AudioSystemSettingsTab(context: Context) {
                     onCheckedChange = { update(cfg.copy(isDevKit = it)) }
                 )
 
+                var mainLogOn by remember { mutableStateOf(GameConfigManager.isMainSystemLogEnabled(context)) }
+                SettingSwitchRow(
+                    title = "Main System Log (Full)",
+                    subtitle = "Capture full boot/kernel/audio/FEX/GPU logs (OFF = 0% CPU load)",
+                    checked = mainLogOn,
+                    onCheckedChange = {
+                        mainLogOn = it
+                        GameConfigManager.setMainSystemLogEnabled(context, it)
+                        statusMsg = if (it) "Main System Log: ON" else "Main System Log: OFF (0% CPU)"
+                    }
+                )
+
+                var gpuLogOn by remember { mutableStateOf(GameConfigManager.isGpuDriverLogEnabled(context)) }
+                SettingSwitchRow(
+                    title = "In-Game GPU & Driver Log",
+                    subtitle = "Sidebar filter: Vulkan, Turnip driver, shader stutter & ZeroFG only",
+                    checked = gpuLogOn,
+                    onCheckedChange = {
+                        gpuLogOn = it
+                        GameConfigManager.setGpuDriverLogEnabled(context, it)
+                        statusMsg = if (it) "GPU/Driver Log: ON" else "GPU/Driver Log: OFF (0% CPU)"
+                    }
+                )
+
                 Text("Log Mode: ${cfg.logType}", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("sync", "async").forEach { lt ->
@@ -698,5 +722,121 @@ fun PatchesSettingsTab(context: Context) {
                 }
             }
         }
+    }
+}
+
+
+@Composable
+fun MainLogsTab(
+    context: Context,
+    lastProbeSummary: String,
+    fexDirPath: String,
+    fexStderrLogText: String,
+    fullProbeLog: String,
+    preflightReportText: String,
+    logMode: String,
+    onLogModeChange: (String) -> Unit,
+    onExportPreflightClick: () -> Unit,
+    onSnapshotClick: () -> Unit,
+    onClearLogsClick: () -> Unit
+) {
+    var mainLogOn by remember { mutableStateOf(GameConfigManager.isMainSystemLogEnabled(context)) }
+    var gpuLogOn by remember { mutableStateOf(GameConfigManager.isGpuDriverLogEnabled(context)) }
+    var refreshTick by remember { mutableStateOf(0) }
+
+    val activeLogText = remember(logMode, refreshTick, mainLogOn, gpuLogOn, preflightReportText, fexStderrLogText, fullProbeLog) {
+        when (logMode) {
+            "system" -> GameBootManager.getMainSystemLogText()
+            "gpu" -> GameBootManager.getGpuDriverLogText()
+            "preflight" -> preflightReportText
+            "stderr" -> fexStderrLogText
+            else -> fullProbeLog
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("Dual Logging Controls (Zero-CPU when OFF)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                SettingSwitchRow(
+                    title = "1. Main System Log (Full)",
+                    subtitle = "Captures everything (Boot, Kernel, FS, Audio, FEX, GPU) + last_session.log",
+                    checked = mainLogOn,
+                    onCheckedChange = {
+                        mainLogOn = it
+                        GameConfigManager.setMainSystemLogEnabled(context, it)
+                        refreshTick++
+                    }
+                )
+                SettingSwitchRow(
+                    title = "2. In-Game GPU & Driver Log",
+                    subtitle = "Sidebar only: Vulkan, Turnip/Adreno driver, shader stutter, readback & ZeroFG",
+                    checked = gpuLogOn,
+                    onCheckedChange = {
+                        gpuLogOn = it
+                        GameConfigManager.setGpuDriverLogEnabled(context, it)
+                        refreshTick++
+                    }
+                )
+                if (mainLogOn || gpuLogOn) {
+                    OutlinedButton(
+                        onClick = {
+                            mainLogOn = false
+                            gpuLogOn = false
+                            GameConfigManager.setMainSystemLogEnabled(context, false)
+                            GameConfigManager.setGpuDriverLogEnabled(context, false)
+                            refreshTick++
+                            android.widget.Toast.makeText(context, "All logs OFF (0% CPU load)", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Turn OFF Both Logs (Zero CPU Load)")
+                    }
+                }
+            }
+        }
+
+        Text(text = "Last Probe: $lastProbeSummary | Log Dir: $fexDirPath/logs", style = MaterialTheme.typography.bodySmall)
+
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (logMode == "system") {
+                Button(onClick = { onLogModeChange("system"); refreshTick++ }) { Text("Main System") }
+            } else {
+                OutlinedButton(onClick = { onLogModeChange("system"); refreshTick++ }) { Text("Main System") }
+            }
+            if (logMode == "gpu") {
+                Button(onClick = { onLogModeChange("gpu"); refreshTick++ }) { Text("GPU / Driver") }
+            } else {
+                OutlinedButton(onClick = { onLogModeChange("gpu"); refreshTick++ }) { Text("GPU / Driver") }
+            }
+            OutlinedButton(onClick = { onLogModeChange("preflight"); onExportPreflightClick() }) { Text("Preflight") }
+            OutlinedButton(onClick = { onLogModeChange("probe"); onSnapshotClick() }) { Text("Snapshot") }
+            OutlinedButton(onClick = { onLogModeChange(if (logMode == "stderr") "probe" else "stderr") }) {
+                Text(if (logMode == "stderr") "Probe Log" else "FEX_LOG")
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Button(onClick = { refreshTick++ }) { Text("Refresh") }
+            Button(onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("PGPS4 Log", activeLogText))
+                android.widget.Toast.makeText(context, "Log copied!", android.widget.Toast.LENGTH_SHORT).show()
+            }) { Text("Copy") }
+            OutlinedButton(onClick = {
+                GameBootManager.clearMainSystemLogs()
+                GameBootManager.clearGpuDriverLogs()
+                onClearLogsClick()
+                refreshTick++
+            }) { Text("Clear All") }
+        }
+
+        Text(text = activeLogText, style = MaterialTheme.typography.bodySmall)
     }
 }

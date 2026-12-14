@@ -131,11 +131,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var lastPolledGpuLogVer = -1L
     private val sessionPollRunnable = object : Runnable {
         override fun run() {
             if (playingBinState.value != null) {
                 gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
-                gameSessionLogState.value = GameBootManager.getBridgeLogText()
+                val curVer = GameBootManager.getGpuLogVersion()
+                if (curVer != lastPolledGpuLogVer) {
+                    lastPolledGpuLogVer = curVer
+                    gameSessionLogState.value = GameBootManager.getGpuDriverLogText()
+                }
                 fexBridgeNoteState.value = GameBootManager.getFexBridgeNote()
                 mainHandler.postDelayed(this, 400L)
             }
@@ -1535,7 +1540,7 @@ private fun Pgps4HomeScreen(
     onRefreshAll: () -> Unit
 ) {
     var showConfigJson by remember { mutableStateOf(false) }
-    var logMode by remember { mutableStateOf("probe") }
+    var logMode by remember { mutableStateOf("system") }
     var gamesSubView by remember { mutableStateOf("list") }
 
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
@@ -1811,33 +1816,19 @@ private fun Pgps4HomeScreen(
                 }
 
                 "logs" -> {
-                    Column(
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(text = "Last Probe: ${runtimeState?.lastProbeSummary ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
-                        Text(text = "Log Dir: ${runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex"}/logs", style = MaterialTheme.typography.bodySmall)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = {
-                                logMode = "preflight"
-                                onExportPreflightClick()
-                            }) { Text("Preflight Report") }
-                            Button(onClick = {
-                                logMode = "probe"
-                                onSnapshotClick()
-                            }) { Text("Snapshot") }
-                            Button(onClick = { logMode = if (logMode == "stderr") "probe" else "stderr" }) {
-                                Text(if (logMode == "stderr") "Probe Log" else "FEX_LOG")
-                            }
-                            Button(onClick = onClearLogsClick) { Text("Clear") }
-                        }
-                        val logDisplay = when (logMode) {
-                            "preflight" -> preflightReportText
-                            "stderr" -> runtimeState?.fexStderrLogText ?: "fex_stderr.log empty."
-                            else -> runtimeState?.fullProbeLog ?: "No log available"
-                        }
-                        Text(text = logDisplay, style = MaterialTheme.typography.bodySmall)
-                    }
+                    MainLogsTab(
+                        context = headerCtx,
+                        lastProbeSummary = runtimeState?.lastProbeSummary ?: "N/A",
+                        fexDirPath = runtimeState?.fexDirPath ?: "/sdcard/PGPS4/runtime/fex",
+                        fexStderrLogText = runtimeState?.fexStderrLogText ?: "fex_stderr.log empty.",
+                        fullProbeLog = runtimeState?.fullProbeLog ?: "No log available",
+                        preflightReportText = preflightReportText,
+                        logMode = logMode,
+                        onLogModeChange = { logMode = it },
+                        onExportPreflightClick = onExportPreflightClick,
+                        onSnapshotClick = onSnapshotClick,
+                        onClearLogsClick = onClearLogsClick
+                    )
                 }
 
                 else -> {

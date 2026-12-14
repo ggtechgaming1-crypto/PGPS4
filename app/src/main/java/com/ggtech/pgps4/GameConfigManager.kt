@@ -100,6 +100,28 @@ object GameConfigManager {
             .edit().putBoolean("show_fps_overlay", enabled).apply()
     }
 
+    fun isMainSystemLogEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("enable_main_system_log", false)
+    }
+
+    fun setMainSystemLogEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("enable_main_system_log", enabled).apply()
+        GameBootManager.setMainSystemLogEnabled(enabled)
+    }
+
+    fun isGpuDriverLogEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("enable_gpu_driver_log", false)
+    }
+
+    fun setGpuDriverLogEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("enable_gpu_driver_log", enabled).apply()
+        GameBootManager.setGpuDriverLogEnabled(enabled)
+    }
+
     fun getEffectiveFpsLimit(context: Context, titleId: String): Int {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId

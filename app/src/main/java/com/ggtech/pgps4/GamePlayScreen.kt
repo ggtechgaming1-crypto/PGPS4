@@ -122,6 +122,7 @@ fun GamePlayScreen(
     var liveFrameMs by remember { mutableStateOf(0f) }
     var liveFgState by remember { mutableStateOf("") }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
+    var gpuLogEnabled by remember { mutableStateOf(GameConfigManager.isGpuDriverLogEnabled(screenCtx)) }
     var showLogPanel by remember { mutableStateOf(false) }
 
     LaunchedEffect(showFpsPill) {
@@ -421,6 +422,33 @@ fun GamePlayScreen(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("GPU & Driver Log", color = Color.White, fontSize = 13.sp)
+                            Text(
+                                if (gpuLogEnabled) "Vulkan / Turnip / Glitch filter ON" else "OFF (0% CPU load)",
+                                color = if (gpuLogEnabled) Color(0xFF69F0AE) else Color(0xFF9E9E9E),
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = gpuLogEnabled,
+                            onCheckedChange = { enabled ->
+                                gpuLogEnabled = enabled
+                                GameConfigManager.setGpuDriverLogEnabled(screenCtx, enabled)
+                                Toast.makeText(
+                                    screenCtx,
+                                    if (enabled) "GPU/Driver Log ON (Glitch/Stutter filter)" else "GPU/Driver Log OFF (0% CPU load)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
+
                     Button(
                         onClick = {
                             isDrawerOpen = false
@@ -428,7 +456,7 @@ fun GamePlayScreen(
                         },
                         modifier = Modifier.fillMaxWidth().height(36.dp)
                     ) {
-                        Text(if (showLogPanel) "Hide Live Log" else "Open Live Log", fontSize = 12.sp)
+                        Text(if (showLogPanel) "Hide GPU / Driver Log" else "Open GPU / Driver Log", fontSize = 12.sp)
                     }
 
                     HorizontalDivider(color = Color(0x33FFFFFF))
@@ -447,17 +475,17 @@ fun GamePlayScreen(
                 }
             }
 
-            // Toggleable Live Boot / HLE Log Drawer (rendered above touch controls with 1-tap Copy)
+            // Toggleable Live GPU / Driver / Glitch Log Drawer (strict graphics filter)
             if (showLogPanel) {
                 val ctx = LocalContext.current
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .fillMaxWidth(0.90f)
-                        .height(220.dp)
+                        .fillMaxWidth(0.92f)
+                        .height(235.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xF20B1220))
-                        .border(1.dp, Color(0xFF3A7AFE), RoundedCornerShape(10.dp))
+                        .border(1.dp, if (gpuLogEnabled) Color(0xFF00BFA5) else Color(0xFF546E7A), RoundedCornerShape(10.dp))
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -467,20 +495,37 @@ fun GamePlayScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "PGPS4 Live Session Log",
-                            color = Color(0xFF9EC5FF),
+                            text = if (gpuLogEnabled) "GPU / Driver / Glitch Log (ON)" else "GPU / Driver Log (OFF)",
+                            color = if (gpuLogEnabled) Color(0xFF69F0AE) else Color(0xFFB0BEC5),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Button(
-                            onClick = {
-                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("PGPS4 Log", sessionLog))
-                                Toast.makeText(ctx, "Full log copied!", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.height(28.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) { Text("Copy Log", fontSize = 11.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Button(
+                                onClick = {
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("PGPS4 GPU Log", sessionLog))
+                                    Toast.makeText(ctx, "GPU/Driver log copied!", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.height(28.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("Copy", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    GameBootManager.clearGpuDriverLogs()
+                                    Toast.makeText(ctx, "GPU log cleared", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF37474F)),
+                                modifier = Modifier.height(28.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("Clear", fontSize = 11.sp) }
+                            Button(
+                                onClick = { showLogPanel = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                                modifier = Modifier.height(28.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("X", fontSize = 11.sp) }
+                        }
                     }
                     Text(
                         text = sessionLog,
