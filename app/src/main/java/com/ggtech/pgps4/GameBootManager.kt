@@ -140,12 +140,10 @@ object GameBootManager {
 
             resetFpsTracker()
             val fpsLock = GameConfigManager.getEffectiveFpsLimit(ctx, safeId)
-            val refreshMilliHz = when (fpsLock) {
-                30 -> 30000
-                60 -> 60000
-                120 -> 120000
-                else -> 60000
-            }
+            val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
+            val targetHz = GameConfigManager.frameGenTargetHz(fpsLock, fgMode)
+            val refreshMilliHz = targetHz * 1000
+            val effectivePacerFps = if (fgMode != "off") 0 else fpsLock
             val drvMode = RuntimeEngine.getDriverMode(ctx)
             val envList = mutableListOf(
                 "HOME=${runtimeRoot.absolutePath}",
@@ -170,6 +168,14 @@ object GameBootManager {
                 "FEX_SMCCHECKS=mtrack",
                 "FEX_DISABLETELEMETRY=1"
             )
+            if (fgMode == "2x" || fgMode == "2x_hq") {
+                val zfgEngine = if (fgMode == "2x_hq") "zerofg-quality" else "zerofg"
+                envList.add("BACHATA_FG_ENGINE=$zfgEngine")
+                envList.add("BACHATA_LSFG_MODE=2x")
+                appendBridgeLog("[PGPS4-FG] Engine=$zfgEngine | Mode=2x | DisplayTarget=${targetHz}Hz | Pacer=Auto (ZeroFG-managed)")
+            } else {
+                appendBridgeLog("[PGPS4-FG] Frame Generation: OFF | Lock=${if (fpsLock > 0) "${fpsLock}fps" else "Auto"}")
+            }
 
             // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*
             var vkLabel = "System Adreno Vulkan (Direct Bionic)"
@@ -261,9 +267,11 @@ object GameBootManager {
                 argv = argv,
                 envp = envList.toTypedArray(),
                 workDir = runtimeRoot.absolutePath,
-                initialFpsLimit = fpsLock,
+                initialFpsLimit = effectivePacerFps,
                 onLog = { line ->
-                    if (line.contains("BACHATA_PRESENT_TRACE")) {
+                    if (line.startsWith("PGPS4_SC_FPS=")) {
+                        onSwapchainFpsSample(line.substringAfter("PGPS4_SC_FPS="))
+                    } else if (line.contains("BACHATA_PRESENT_TRACE")) {
                         if (line.contains("stage=present_done") && !line.contains("ok=false") && !line.contains("ok=0")) {
                             recordPresentedFrame()
                         }
@@ -375,6 +383,9 @@ object GameBootManager {
     @Volatile private var liveFps: Float = 0f
     @Volatile private var liveFrameTimeMs: Float = 0f
     @Volatile private var lastFrameNs: Long = 0L
+    @Volatile private var liveSwapchainFps: Float = 0f
+    @Volatile private var liveSwapchainFrameMs: Float = 0f
+    @Volatile private var lastSwapchainSampleNs: Long = 0L
 
     private fun resetFpsTracker() {
         synchronized(fpsLockObj) {
@@ -383,6 +394,22 @@ object GameBootManager {
             liveFps = 0f
             liveFrameTimeMs = 0f
             lastFrameNs = 0L
+            liveSwapchainFps = 0f
+            liveSwapchainFrameMs = 0f
+            lastSwapchainSampleNs = 0L
+            liveFrameGenState = ""
+        }
+    }
+
+    private fun onSwapchainFpsSample(payload: String) {
+        val parts = payload.trim().split("|")
+        if (parts.size < 2) return
+        val fps = parts[0].toFloatOrNull() ?: return
+        val ms = parts[1].toFloatOrNull() ?: if (fps > 0.1f) (1000f / fps) else 0f
+        if (fps > 0.1f) {
+            liveSwapchainFps = fps.coerceIn(0f, 240f)
+            liveSwapchainFrameMs = ms.coerceIn(0f, 1000f)
+            lastSwapchainSampleNs = System.nanoTime()
         }
     }
 
@@ -455,14 +482,30 @@ object GameBootManager {
     }
 
     fun getLiveFps(): Float {
+        val now = System.nanoTime()
+        val scLast = lastSwapchainSampleNs
+        if (scLast != 0L && (now - scLast) <= 1_500_000_000L && liveSwapchainFps > 0.1f) {
+            return liveSwapchainFps
+        }
+        val last = lastFrameNs
+        if (last == 0L || (now - last) > 1_500_000_000L) return 0f
+        return liveFps
+    }
+
+    fun getLiveBaseFps(): Float {
         val last = lastFrameNs
         if (last == 0L || (System.nanoTime() - last) > 1_500_000_000L) return 0f
         return liveFps
     }
 
     fun getLiveFrameTimeMs(): Float {
+        val now = System.nanoTime()
+        val scLast = lastSwapchainSampleNs
+        if (scLast != 0L && (now - scLast) <= 1_500_000_000L && liveSwapchainFrameMs > 0.1f) {
+            return liveSwapchainFrameMs
+        }
         val last = lastFrameNs
-        if (last == 0L || (System.nanoTime() - last) > 1_500_000_000L) return 0f
+        if (last == 0L || (now - last) > 1_500_000_000L) return 0f
         return liveFrameTimeMs
     }
 

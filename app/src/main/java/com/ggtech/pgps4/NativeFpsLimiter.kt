@@ -29,6 +29,16 @@ object NativeFpsLimiter {
         } catch (_: Throwable) {}
     }
 
+    fun getSwapchainStats(): String {
+        if (!loaded) return ""
+        return try {
+            nativeGetSwapchainStats()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     private external fun nativeInstallFpsPacer(initialFps: Int): String
     private external fun nativeSetFpsLimit(fps: Int)
+    private external fun nativeGetSwapchainStats(): String
 }

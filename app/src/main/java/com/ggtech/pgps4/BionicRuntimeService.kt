@@ -130,7 +130,29 @@ class BionicRuntimeService : Service() {
                     writeLine(logPfd, "[PGPS4-BIONIC] onNativeExit($exitCode)")
                 }
                 val fd = logPfd?.fd ?: -1
-                code = NativeRuntimeBridge.run(surface, false, argv, envp, workDir, fd)
+                val fpsReporter = Thread({
+                    while (running.get()) {
+                        try {
+                            Thread.sleep(250L)
+                            if (!running.get()) break
+                            val stats = NativeFpsLimiter.getSwapchainStats()
+                            if (stats.isNotEmpty() && !stats.startsWith("0.0|")) {
+                                writeLine(logPfd, "PGPS4_SC_FPS=$stats")
+                            }
+                        } catch (_: Throwable) {
+                            break
+                        }
+                    }
+                }, "PGPS4-SwapchainFps").apply {
+                    isDaemon = true
+                    start()
+                }
+                try {
+                    code = NativeRuntimeBridge.run(surface, false, argv, envp, workDir, fd)
+                } finally {
+                    running.set(false)
+                    try { fpsReporter.interrupt() } catch (_: Throwable) {}
+                }
                 writeLine(logPfd, "[PGPS4-BIONIC] NativeRuntimeBridge.run returned $code")
             } catch (t: Throwable) {
                 writeLine(logPfd, "[PGPS4-BIONIC] EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")

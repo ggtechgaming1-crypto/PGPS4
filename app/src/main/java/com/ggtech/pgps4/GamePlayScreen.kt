@@ -115,15 +115,21 @@ fun GamePlayScreen(
     var padOpacity by remember { mutableStateOf(0.75f) }
     var showFpsPill by remember { mutableStateOf(GameConfigManager.isFpsOverlayEnabled(screenCtx)) }
     var fpsLimit by remember { mutableStateOf(GameConfigManager.getEffectiveFpsLimit(screenCtx, titleId)) }
+    var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId)) }
+    val bootFgMode = remember { GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId) }
     var liveFps by remember { mutableStateOf(0f) }
+    var liveBaseFps by remember { mutableStateOf(0f) }
     var liveFrameMs by remember { mutableStateOf(0f) }
+    var liveFgState by remember { mutableStateOf("") }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var showLogPanel by remember { mutableStateOf(false) }
 
     LaunchedEffect(showFpsPill) {
         while (showFpsPill) {
             liveFps = GameBootManager.getLiveFps()
+            liveBaseFps = GameBootManager.getLiveBaseFps()
             liveFrameMs = GameBootManager.getLiveFrameTimeMs()
+            liveFgState = GameBootManager.getLiveFrameGenState()
             delay(250L)
         }
     }
@@ -150,7 +156,7 @@ fun GamePlayScreen(
                                 launchedW = width
                                 launchedH = height
                                 activeSurfaceRef = holder.surface
-                                applySurfaceFrameRate(holder.surface, fpsLimit)
+                                applySurfaceFrameRate(holder.surface, if (bootFgMode != "off") GameConfigManager.frameGenTargetHz(fpsLimit, bootFgMode) else fpsLimit)
                                 onSurfaceReady(holder.surface)
                             }
                         }
@@ -191,13 +197,19 @@ fun GamePlayScreen(
                     liveFps >= 25f -> Color(0xFFFFD54F)
                     else -> Color(0xFFFF5252)
                 }
+                val zfgTag = if (bootFgMode != "off") {
+                    val modeLbl = if (bootFgMode == "2x_hq") "ZFG 2x HQ" else "ZFG 2x"
+                    val basePart = if (liveBaseFps > 0.5f) " (Base:${liveBaseFps.toInt()})" else ""
+                    val stPart = if (liveFgState.isNotBlank() && liveFgState != "active" && liveFgState != "on") " [$liveFgState]" else ""
+                    " | $modeLbl$basePart$stPart"
+                } else {
+                    if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
+                }
                 val fpsText = if (liveFps > 0.1f) {
                     val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
-                    val capTag = if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
-                    "$fpsInt FPS  $msStr$capTag"
+                    "$fpsInt FPS  $msStr$zfgTag"
                 } else {
-                    val capTag = if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
-                    "-- FPS$capTag"
+                    "-- FPS$zfgTag"
                 }
                 Box(
                     modifier = Modifier
@@ -359,14 +371,47 @@ fun GamePlayScreen(
                                 onClick = {
                                     fpsLimit = cap
                                     GameConfigManager.setFpsLimit(screenCtx, titleId, cap)
-                                    applySurfaceFrameRate(activeSurfaceRef, cap)
-                                    BionicRuntimeClient.setFpsLimit(cap)
-                                    BachataControlServer.setTargetRefreshHz(if (cap > 0) cap else 60)
+                                    val targetHz = GameConfigManager.frameGenTargetHz(cap, bootFgMode)
+                                    applySurfaceFrameRate(activeSurfaceRef, if (bootFgMode != "off") targetHz else cap)
+                                    BionicRuntimeClient.setFpsLimit(if (bootFgMode != "off") 0 else cap)
+                                    BachataControlServer.setTargetRefreshHz(targetHz)
                                     val msg = if (cap > 0) "FPS Lock -> $cap FPS (Live + VBlank)" else "FPS Lock -> Auto (Unlocked)"
                                     Toast.makeText(screenCtx, msg, Toast.LENGTH_SHORT).show()
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (selected) Color(0xFF7C4DFF) else Color(0xFF282B38)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                modifier = Modifier.weight(1f).height(32.dp)
+                            ) {
+                                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
+                            }
+                        }
+                    }
+
+                    Text(
+                        "ZeroFG Frame Gen: ${GameConfigManager.frameGenLabel(fgMode)}",
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf("off" to "OFF", "2x" to "2x Fast", "2x_hq" to "2x HQ").forEach { (modeVal, label) ->
+                            val selected = fgMode == modeVal
+                            Button(
+                                onClick = {
+                                    fgMode = modeVal
+                                    GameConfigManager.setFrameGenMode(screenCtx, titleId, modeVal)
+                                    Toast.makeText(
+                                        screenCtx,
+                                        "ZeroFG -> $label (Relaunch game to apply)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(0xFF00BFA5) else Color(0xFF282B38)
                                 ),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                 modifier = Modifier.weight(1f).height(32.dp)

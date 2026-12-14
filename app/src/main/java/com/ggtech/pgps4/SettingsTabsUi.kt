@@ -270,6 +270,32 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
+                var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(context, "global")) }
+                Text(
+                    "Frame Generation (ZeroFG): ${GameConfigManager.frameGenLabel(fgMode)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "Lightweight native Vulkan ZeroFG (No Lossless.dll — lower heat)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("off" to "OFF", "2x" to "2x Fast", "2x_hq" to "2x HQ").forEach { (modeVal, label) ->
+                        val onPick: () -> Unit = {
+                            fgMode = modeVal
+                            GameConfigManager.setFrameGenMode(context, "global", modeVal)
+                            statusMsg = "ZeroFG -> $label"
+                        }
+                        if (fgMode == modeVal) {
+                            Button(onClick = onPick) { Text(label) }
+                        } else {
+                            OutlinedButton(onClick = onPick) { Text(label) }
+                        }
+                    }
+                }
+
                 Text("VBlank Divider: ${cfg.vblankDivider}x", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(1, 2, 4).forEach { div ->

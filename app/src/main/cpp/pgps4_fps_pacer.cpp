@@ -23,6 +23,13 @@ std::mutex g_pace_mutex;
 int64_t g_next_deadline_ns = 0;
 int32_t g_last_fps = 0;
 
+std::mutex g_stats_mutex;
+int64_t g_frame_ts[256]{};
+int g_frame_write = 0;
+int g_frame_count = 0;
+int64_t g_last_frame_ns = 0;
+float g_ema_frame_ms = 0.0f;
+
 inline int64_t now_monotonic_ns() {
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -63,7 +70,23 @@ uint64_t hooked_acquire_next_image(void* self) {
     }
 
     AcquireNextImageFn orig = g_orig_acquire.load(std::memory_order_acquire);
-    return orig ? orig(self) : 0;
+    if (!orig) return 0;
+    const uint64_t ret = orig(self);
+    const int64_t done_ns = now_monotonic_ns();
+    {
+        std::lock_guard<std::mutex> lk(g_stats_mutex);
+        if (g_last_frame_ns > 0 && done_ns > g_last_frame_ns) {
+            const float dt_ms = static_cast<float>(done_ns - g_last_frame_ns) / 1000000.0f;
+            if (dt_ms > 0.2f && dt_ms < 1000.0f) {
+                g_ema_frame_ms = (g_ema_frame_ms <= 0.0f) ? dt_ms : (g_ema_frame_ms * 0.8f + dt_ms * 0.2f);
+            }
+        }
+        g_last_frame_ns = done_ns;
+        g_frame_ts[g_frame_write] = done_ns;
+        g_frame_write = (g_frame_write + 1) % 256;
+        if (g_frame_count < 256) g_frame_count++;
+    }
+    return ret;
 }
 
 bool install_got_hook(char* out_msg, size_t out_sz) {
@@ -195,9 +218,53 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_ggtech_pgps4_NativeFpsLimiter_nativeInstallFpsPacer(JNIEnv* env, jobject, jint initialFps) {
     const int32_t clean = (initialFps >= 15 && initialFps <= 240) ? static_cast<int32_t>(initialFps) : 0;
     g_target_fps.store(clean, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(g_stats_mutex);
+        g_frame_write = 0;
+        g_frame_count = 0;
+        g_last_frame_ns = 0;
+        g_ema_frame_ms = 0.0f;
+    }
     char msg[160]{};
     install_got_hook(msg, sizeof(msg));
     return env->NewStringUTF(msg);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ggtech_pgps4_NativeFpsLimiter_nativeGetSwapchainStats(JNIEnv* env, jobject) {
+    float fps = 0.0f;
+    float ms = 0.0f;
+    const int64_t now = now_monotonic_ns();
+    {
+        std::lock_guard<std::mutex> lk(g_stats_mutex);
+        if (g_last_frame_ns > 0 && (now - g_last_frame_ns) <= 1500000000LL) {
+            const int64_t cutoff = now - 1000000000LL;
+            int in_window = 0;
+            int64_t oldest = now;
+            int64_t newest = 0;
+            for (int i = 0; i < g_frame_count; ++i) {
+                const int64_t ts = g_frame_ts[i];
+                if (ts >= cutoff) {
+                    in_window++;
+                    if (ts < oldest) oldest = ts;
+                    if (ts > newest) newest = ts;
+                }
+            }
+            const float span_sec = (newest > oldest) ? (static_cast<float>(newest - oldest) / 1000000000.0f) : 0.0f;
+            if (in_window >= 2 && span_sec >= 0.15f) {
+                fps = static_cast<float>(in_window - 1) / span_sec;
+            } else if (in_window >= 1 && g_ema_frame_ms > 0.5f) {
+                fps = 1000.0f / g_ema_frame_ms;
+            }
+            if (fps < 0.0f) fps = 0.0f;
+            if (fps > 240.0f) fps = 240.0f;
+            ms = (g_ema_frame_ms > 0.1f) ? g_ema_frame_ms : ((fps > 0.1f) ? (1000.0f / fps) : 0.0f);
+            if (ms > 1000.0f) ms = 1000.0f;
+        }
+    }
+    char out[48]{};
+    std::snprintf(out, sizeof(out), "%.1f|%.1f", fps, ms);
+    return env->NewStringUTF(out);
 }
 
 extern "C" JNIEXPORT void JNICALL

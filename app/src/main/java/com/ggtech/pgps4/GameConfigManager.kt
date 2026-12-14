@@ -107,52 +107,43 @@ object GameConfigManager {
         return if (perGame >= 0) perGame else p.getInt("global_fpsLimit", 0)
     }
 
-    fun getEffectiveFrameGenPreset(context: Context, titleId: String): String {
+    fun getEffectiveFrameGenMode(context: Context, titleId: String): String {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
-        val perGame = p.getString("${k}_fgPreset", null)
-        return perGame ?: p.getString("global_fgPreset", "off") ?: "off"
+        val raw = p.getString("${k}_zfgMode", null) ?: p.getString("global_zfgMode", "off") ?: "off"
+        return when (raw) {
+            "2x", "2x_hq" -> raw
+            else -> "off"
+        }
     }
 
-    fun setFrameGenPreset(context: Context, titleId: String, preset: String) {
-        val clean = when (preset) {
-            "20_40", "30_60", "60_120" -> preset
+    fun setFrameGenMode(context: Context, titleId: String, mode: String) {
+        val clean = when (mode) {
+            "2x", "2x_hq" -> mode
             else -> "off"
         }
         val k = if (titleId.isBlank()) "global" else titleId
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString("${k}_fgPreset", clean)
-            .putString("global_fgPreset", clean)
+            .putString("${k}_zfgMode", clean)
+            .putString("global_zfgMode", clean)
             .apply()
     }
 
-    fun isFrameGenHqEnabled(context: Context, titleId: String): Boolean {
-        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val k = if (titleId.isBlank()) "global" else titleId
-        return if (p.contains("${k}_fgHq")) p.getBoolean("${k}_fgHq", false)
-        else p.getBoolean("global_fgHq", false)
-    }
-
-    fun setFrameGenHqEnabled(context: Context, titleId: String, enabled: Boolean) {
-        val k = if (titleId.isBlank()) "global" else titleId
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putBoolean("${k}_fgHq", enabled)
-            .putBoolean("global_fgHq", enabled)
-            .apply()
-    }
-
-    fun frameGenOutputFps(preset: String): Int = when (preset) {
-        "20_40" -> 40
-        "30_60" -> 60
-        "60_120" -> 120
-        else -> 0
-    }
-
-    fun frameGenLabel(preset: String): String = when (preset) {
-        "20_40" -> "20+20=40"
-        "30_60" -> "30+30=60"
-        "60_120" -> "60+60=120"
+    fun frameGenLabel(mode: String): String = when (mode) {
+        "2x" -> "2x Fast"
+        "2x_hq" -> "2x HQ"
         else -> "OFF"
+    }
+
+    fun frameGenTargetHz(fpsLock: Int, fgMode: String): Int {
+        if (fgMode == "off") {
+            return if (fpsLock > 0) fpsLock else 60
+        }
+        return when (fpsLock) {
+            30 -> 60
+            60, 120 -> 120
+            else -> 120
+        }
     }
 
     fun setFpsLimit(context: Context, titleId: String, limit: Int) {
