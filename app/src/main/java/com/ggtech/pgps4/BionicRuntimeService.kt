@@ -123,7 +123,16 @@ class BionicRuntimeService : Service() {
                 } catch (t: Throwable) {
                     writeLine(logPfd, "[PGPS4-AUDIO] ALSA bridge note: ${t.message}")
                 }
-                val turboMsg = AdrenoPerformanceBridge.enableTurboSafe()
+                val thermalProfile = envp.firstOrNull { it.startsWith("PGPS4_THERMAL_PROFILE=") }
+                    ?.substringAfter("PGPS4_THERMAL_PROFILE=")
+                    ?.trim()
+                    .orEmpty()
+                    .ifEmpty { "balanced" }
+                val turboMsg = if (thermalProfile == "turbo") {
+                    AdrenoPerformanceBridge.enableTurboSafe()
+                } else {
+                    "Thermal=$thermalProfile (Adreno Turbo OFF - anti-throttle)"
+                }
                 writeLine(logPfd, "[PGPS4-BIONIC] :native_runtime PID=${Process.myPid()} | $turboMsg")
                 writeLine(logPfd, "[PGPS4-BIONIC] Launching Direct Android Bionic shadPS4 (Zero X11 / Zero Vortek)")
                 NativeRuntimeBridge.setExitListener { exitCode ->

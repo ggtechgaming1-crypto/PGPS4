@@ -122,6 +122,24 @@ object GameConfigManager {
         GameBootManager.setGpuDriverLogEnabled(enabled)
     }
 
+    fun getThermalProfile(context: Context): String {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("thermal_profile", "balanced") ?: "balanced"
+        return when (raw) {
+            "cool", "balanced", "turbo" -> raw
+            else -> "balanced"
+        }
+    }
+
+    fun setThermalProfile(context: Context, profile: String) {
+        val clean = when (profile) {
+            "cool", "balanced", "turbo" -> profile
+            else -> "balanced"
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("thermal_profile", clean).apply()
+    }
+
     fun getEffectiveFpsLimit(context: Context, titleId: String): Int {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
@@ -268,13 +286,22 @@ object GameConfigManager {
                 txt = replaceToml(txt, "pipeline_cache_enabled", "true")
                 txt = replaceToml(txt, "pipelineCacheArchive", "false")
                 txt = replaceToml(txt, "pipeline_cache_archived", "false")
-                txt = replaceToml(txt, "presentMode", "\"Mailbox\"")
-                txt = replaceToml(txt, "present_mode", "\"Mailbox\"")
+                val thermalProfile = getThermalProfile(context)
+                val targetPresentMode = if (thermalProfile == "turbo") "\"Mailbox\"" else "\"Fifo\""
+                txt = replaceToml(txt, "presentMode", targetPresentMode)
+                txt = replaceToml(txt, "present_mode", targetPresentMode)
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
-                // Always force async + error-only logFilter during gameplay to stop pipe-stall FPS drops
+                // Silence native C++ logging completely when both log toggles are OFF (0% pipe-stall overhead)
+                val mainLogOn = isMainSystemLogEnabled(context)
+                val gpuLogOn = isGpuDriverLogEnabled(context)
+                val targetLogFilter = when {
+                    mainLogOn -> "\"*:Warning Loader:Info Render.Vulkan:Info\""
+                    gpuLogOn -> "\"*:Critical Render.Vulkan:Info Render:Warning\""
+                    else -> "\"*:Critical\""
+                }
                 txt = replaceToml(txt, "logType", "\"async\"")
-                txt = replaceToml(txt, "logFilter", "\"*:Error Loader:Info\"")
-                txt = replaceToml(txt, "log_filter", "\"*:Error Loader:Info\"")
+                txt = replaceToml(txt, "logFilter", targetLogFilter)
+                txt = replaceToml(txt, "log_filter", targetLogFilter)
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
         txt = replaceToml(txt, "volumeSlider", "100")
                 file.writeText(txt)

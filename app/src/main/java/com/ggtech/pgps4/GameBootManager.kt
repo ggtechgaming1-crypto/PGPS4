@@ -332,12 +332,24 @@ object GameBootManager {
             try { GameConfigManager.applyConfigToShadPs4(ctx, runtimeRoot, safeId) } catch (_: Throwable) {}
 
             resetFpsTracker()
+            val thermalProfile = GameConfigManager.getThermalProfile(ctx)
+            val wantAnyLog = mainSystemLogEnabled || gpuDriverLogEnabled
             val fpsLock = GameConfigManager.getEffectiveFpsLimit(ctx, safeId)
             val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
-            val targetHz = GameConfigManager.frameGenTargetHz(fpsLock, fgMode)
+            val targetHz = if (fgMode != "off" && fpsLock == 0 && thermalProfile != "turbo") {
+                60
+            } else {
+                GameConfigManager.frameGenTargetHz(fpsLock, fgMode)
+            }
             val refreshMilliHz = targetHz * 1000
             val effectivePacerFps = if (fgMode != "off") 0 else fpsLock
             val drvMode = RuntimeEngine.getDriverMode(ctx)
+            val wsiPresentMode = if (thermalProfile == "turbo") "mailbox" else "fifo"
+            val fexMaxInst = when (thermalProfile) {
+                "cool" -> "2000"
+                "balanced" -> "2500"
+                else -> "5000"
+            }
             val envList = mutableListOf(
                 "HOME=${runtimeRoot.absolutePath}",
                 "XDG_DATA_HOME=${File(runtimeRoot, ".local/share").absolutePath}",
@@ -345,29 +357,35 @@ object GameBootManager {
                 "XDG_CACHE_HOME=${File(runtimeRoot, ".cache").absolutePath}",
                 "XDG_RUNTIME_DIR=${tmpDir.absolutePath}",
                 "TMPDIR=${tmpDir.absolutePath}",
+                "PGPS4_THERMAL_PROFILE=$thermalProfile",
                 "BACHATA_DISPLAY_REFRESH_MILLIHZ=$refreshMilliHz",
+                "BACHATA_HOTPATH_LOGGING=${if (wantAnyLog) "1" else "0"}",
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
                 "BACHATA_ALSA_SOCKET=${File(runtimeRoot, "audio.sock").absolutePath}",
                 "MESA_SHADER_CACHE_DIR=${shaderCache.absolutePath}",
                 "MESA_SHADER_CACHE_MAX_SIZE=2G",
                 "MESA_SHADER_CACHE_DISABLE=false",
-                "MESA_VK_WSI_PRESENT_MODE=mailbox",
+                "MESA_DISK_CACHE_SINGLE_FILE=1",
+                "MESA_VK_WSI_PRESENT_MODE=$wsiPresentMode",
                 "FEX_MULTIBLOCK=1",
                 "FEX_TSOENABLED=1",
                 "FEX_HALFBARRIERTSOENABLED=1",
                 "FEX_VECTORTSOENABLED=0",
+                "FEX_MEMCPYSETTTSOENABLED=0",
+                "FEX_X87REDUCEDPRECISION=1",
                 "FEX_DYNAMICL1CACHE=1",
-                "FEX_MAXINST=5000",
+                "FEX_MAXINST=$fexMaxInst",
                 "FEX_SMCCHECKS=mtrack",
-                "FEX_DISABLETELEMETRY=1"
+                "FEX_DISABLETELEMETRY=1",
+                "FEX_SILENTLOG=${if (wantAnyLog) "0" else "1"}"
             )
             if (fgMode == "2x" || fgMode == "2x_hq") {
                 val zfgEngine = if (fgMode == "2x_hq") "zerofg-quality" else "zerofg"
                 envList.add("BACHATA_FG_ENGINE=$zfgEngine")
                 envList.add("BACHATA_LSFG_MODE=2x")
-                appendBridgeLog("[PGPS4-FG] Engine=$zfgEngine | Mode=2x | DisplayTarget=${targetHz}Hz | Pacer=Auto (ZeroFG-managed)")
+                appendBridgeLog("[PGPS4-FG] Engine=$zfgEngine | Mode=2x | Target=${targetHz}Hz | Thermal=$thermalProfile | WSI=$wsiPresentMode")
             } else {
-                appendBridgeLog("[PGPS4-FG] Frame Generation: OFF | Lock=${if (fpsLock > 0) "${fpsLock}fps" else "Auto"}")
+                appendBridgeLog("[PGPS4-FG] FrameGen=OFF | Lock=${if (fpsLock > 0) "${fpsLock}fps" else "Auto"} | Thermal=$thermalProfile | WSI=$wsiPresentMode")
             }
 
             // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*

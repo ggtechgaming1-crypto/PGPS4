@@ -128,6 +128,34 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
+                var thermalProfile by remember { mutableStateOf(GameConfigManager.getThermalProfile(context)) }
+                val thermalDesc = when (thermalProfile) {
+                    "cool" -> "Cool (Fifo VSync • Turbo OFF • 60Hz FG • 2000 JIT — Lowest Heat)"
+                    "turbo" -> "Turbo (Mailbox • Adreno Turbo ON • 120Hz FG — Max Peak FPS)"
+                    else -> "Balanced (Fifo VSync • Anti-Throttle • 60Hz FG • 2500 JIT)"
+                }
+                Text("Thermal & Efficiency: $thermalDesc", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("cool" to "Cool", "balanced" to "Balanced", "turbo" to "Turbo").forEach { (id, label) ->
+                        if (thermalProfile == id) {
+                            Button(onClick = {
+                                thermalProfile = id
+                                GameConfigManager.setThermalProfile(context, id)
+                                statusMsg = "Thermal Profile -> $label"
+                            }) { Text("✓ $label") }
+                        } else {
+                            OutlinedButton(onClick = {
+                                thermalProfile = id
+                                GameConfigManager.setThermalProfile(context, id)
+                                statusMsg = "Thermal Profile -> $label"
+                            }) { Text(label) }
+                        }
+                    }
+                }
+
                 HorizontalDivider()
                 Text(
                     "Packed & Installed Vulkan Drivers (${drivers.size} custom)",
