@@ -51,10 +51,172 @@ class BachataAudioServer(private val socketFile: File) {
         }
     }
 
+    private fun buildAudioTrack(sampleRate: Int, outChMask: Int, encoding: Int, bufBytes: Int): AudioTrack? {
+        return try {
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(encoding)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(outChMask)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= 26) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
+            }
+            val t = builder.build()
+            if (t.state == AudioTrack.STATE_INITIALIZED) {
+                t.play()
+                t
+            } else {
+                try { t.release() } catch (_: Exception) {}
+                null
+            }
+        } catch (e: Exception) {
+            logSink("[GGPS4-AUDIO] AudioTrack build failed (rate=$sampleRate enc=$encoding): ${e.message}")
+            null
+        }
+    }
+
+    private fun downmixFloatToStereo(src: FloatArray, inCh: Int): FloatArray {
+        val frames = src.size / inCh
+        if (frames <= 0) return FloatArray(0)
+        val out = FloatArray(frames * 2)
+        var s = 0
+        var d = 0
+        when (inCh) {
+            8 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val fc = src[s + 2]; val lfe = src[s + 3]
+                    val bl = src[s + 4]; val br = src[s + 5]; val sl = src[s + 6]; val sr = src[s + 7]
+                    out[d] = (fl + 0.707f * fc + 0.5f * lfe + 0.6f * bl + 0.6f * sl).coerceIn(-1f, 1f)
+                    out[d + 1] = (fr + 0.707f * fc + 0.5f * lfe + 0.6f * br + 0.6f * sr).coerceIn(-1f, 1f)
+                    s += 8; d += 2
+                }
+            }
+            6 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val fc = src[s + 2]; val lfe = src[s + 3]
+                    val bl = src[s + 4]; val br = src[s + 5]
+                    out[d] = (fl + 0.707f * fc + 0.5f * lfe + 0.707f * bl).coerceIn(-1f, 1f)
+                    out[d + 1] = (fr + 0.707f * fc + 0.5f * lfe + 0.707f * br).coerceIn(-1f, 1f)
+                    s += 6; d += 2
+                }
+            }
+            4 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val bl = src[s + 2]; val br = src[s + 3]
+                    out[d] = (fl + 0.707f * bl).coerceIn(-1f, 1f)
+                    out[d + 1] = (fr + 0.707f * br).coerceIn(-1f, 1f)
+                    s += 4; d += 2
+                }
+            }
+            else -> {
+                for (f in 0 until frames) {
+                    out[d] = src[s].coerceIn(-1f, 1f)
+                    out[d + 1] = src[s + 1].coerceIn(-1f, 1f)
+                    s += inCh; d += 2
+                }
+            }
+        }
+        return out
+    }
+
+    private fun downmixPcm16ToStereo(src: ByteArray, inCh: Int, bigEndian: Boolean): ByteArray {
+        val frameBytes = inCh * 2
+        val frames = src.size / frameBytes
+        if (frames <= 0) return ByteArray(0)
+        val out = ByteArray(frames * 4)
+        val inBuf = ByteBuffer.wrap(src, 0, frames * frameBytes)
+            .order(if (bigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        for (f in 0 until frames) {
+            val lVal: Float
+            val rVal: Float
+            when (inCh) {
+                8 -> {
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val fc = inBuf.short.toFloat(); val lfe = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    val sl = inBuf.short.toFloat(); val sr = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * fc + 0.5f * lfe + 0.6f * bl + 0.6f * sl
+                    rVal = fr + 0.707f * fc + 0.5f * lfe + 0.6f * br + 0.6f * sr
+                }
+                6 -> {
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val fc = inBuf.short.toFloat(); val lfe = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * fc + 0.5f * lfe + 0.707f * bl
+                    rVal = fr + 0.707f * fc + 0.5f * lfe + 0.707f * br
+                }
+                4 -> {
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * bl
+                    rVal = fr + 0.707f * br
+                }
+                else -> {
+                    lVal = inBuf.short.toFloat()
+                    rVal = inBuf.short.toFloat()
+                    for (skip in 2 until inCh) inBuf.short
+                }
+            }
+            outBuf.putShort(lVal.toInt().coerceIn(-32768, 32767).toShort())
+            outBuf.putShort(rVal.toInt().coerceIn(-32768, 32767).toShort())
+        }
+        return out
+    }
+
     private fun handleClient(client: LocalSocket) {
         var track: AudioTrack? = null
         var activeSampleType = 1
+        var activeInChannels = 2
+        var activeSampleRate = 48000
+        var activeOutChMask = AudioFormat.CHANNEL_OUT_STEREO
+        var activeEncoding = AudioFormat.ENCODING_PCM_16BIT
+        var activeBufBytes = 0
         var loggedFirstWrite = false
+
+        fun ensureTrackAndWriteFloats(data: FloatArray) {
+            if (data.isEmpty() || activeBufBytes <= 0) return
+            var t = track ?: buildAudioTrack(activeSampleRate, activeOutChMask, activeEncoding, activeBufBytes).also { track = it }
+            if (t == null) return
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                try { t.play() } catch (_: Exception) {}
+            }
+            val written = t.write(data, 0, data.size, AudioTrack.WRITE_BLOCKING)
+            if (written < 0) {
+                logSink("[GGPS4-AUDIO] Float write err=$written, rebuilding AudioTrack")
+                try { t.stop(); t.release() } catch (_: Exception) {}
+                track = buildAudioTrack(activeSampleRate, activeOutChMask, activeEncoding, activeBufBytes)
+                track?.write(data, 0, data.size, AudioTrack.WRITE_BLOCKING)
+            }
+        }
+
+        fun ensureTrackAndWriteBytes(data: ByteArray) {
+            if (data.isEmpty() || activeBufBytes <= 0) return
+            var t = track ?: buildAudioTrack(activeSampleRate, activeOutChMask, activeEncoding, activeBufBytes).also { track = it }
+            if (t == null) return
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                try { t.play() } catch (_: Exception) {}
+            }
+            val written = t.write(data, 0, data.size)
+            if (written < 0) {
+                logSink("[GGPS4-AUDIO] PCM write err=$written, rebuilding AudioTrack")
+                try { t.stop(); t.release() } catch (_: Exception) {}
+                track = buildAudioTrack(activeSampleRate, activeOutChMask, activeEncoding, activeBufBytes)
+                track?.write(data, 0, data.size)
+            }
+        }
+
         try {
             val input = DataInputStream(client.inputStream)
             val hdrBytes = ByteArray(5)
@@ -72,22 +234,15 @@ class BachataAudioServer(private val socketFile: File) {
                     4 -> { // Prepare (channels:u8, sampleType:u8, sampleRate:u32 LE, bufferFrames:u32 LE)
                         if (payloadBytes != null && payloadBytes.size >= 10) {
                             val payload = ByteBuffer.wrap(payloadBytes).order(ByteOrder.LITTLE_ENDIAN)
-                            val rawCh = payload.get().toInt() and 0xFF
+                            val rawCh = (payload.get().toInt() and 0xFF).coerceIn(1, 8)
                             val sampleType = payload.get().toInt() and 0xFF
                             val sampleRate = payload.int.coerceIn(8000, 192000)
                             val reqFrames = payload.int.coerceAtLeast(256)
 
-                            val chMask = when (rawCh) {
-                                1 -> AudioFormat.CHANNEL_OUT_MONO
-                                2 -> AudioFormat.CHANNEL_OUT_STEREO
-                                6 -> AudioFormat.CHANNEL_OUT_5POINT1
-                                8 -> AudioFormat.CHANNEL_OUT_7POINT1_SURROUND
-                                else -> AudioFormat.CHANNEL_OUT_STEREO
-                            }
-                            val chCount = when (rawCh) {
-                                1, 2, 6, 8 -> rawCh
-                                else -> 2
-                            }
+                            // Always output Mono (1ch) or Stereo (2ch) to Android AudioTrack;
+                            // downmix 4/6/8-ch PS4 surround streams cleanly so gameplay SFX never mute.
+                            val outChCount = if (rawCh == 1) 1 else 2
+                            val outChMask = if (rawCh == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
                             val encoding = when (sampleType) {
                                 0 -> AudioFormat.ENCODING_PCM_8BIT
                                 1, 2 -> AudioFormat.ENCODING_PCM_16BIT
@@ -100,41 +255,26 @@ class BachataAudioServer(private val socketFile: File) {
                                 3, 4 -> 4
                                 else -> 2
                             }
-                            val frameBytes = chCount * bytesPerSample
-                            val minBuf = AudioTrack.getMinBufferSize(sampleRate, chMask, encoding)
-                                .coerceAtLeast(frameBytes * 256)
-                            val rawBuf = maxOf(minBuf, reqFrames * frameBytes, 4096)
-                            val bufBytes = ((rawBuf + frameBytes - 1) / frameBytes) * frameBytes
+                            val outFrameBytes = outChCount * bytesPerSample
+                            val minBuf = AudioTrack.getMinBufferSize(sampleRate, outChMask, encoding)
+                                .coerceAtLeast(outFrameBytes * 512)
+                            val rawBuf = maxOf(minBuf * 3, reqFrames * outFrameBytes * 2, outFrameBytes * 2048)
+                            val bufBytes = ((rawBuf + outFrameBytes - 1) / outFrameBytes) * outFrameBytes
 
                             try { track?.stop(); track?.release() } catch (_: Exception) {}
-                            val builder = AudioTrack.Builder()
-                                .setAudioAttributes(
-                                    AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_GAME)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                        .build()
-                                )
-                                .setAudioFormat(
-                                    AudioFormat.Builder()
-                                        .setEncoding(encoding)
-                                        .setSampleRate(sampleRate)
-                                        .setChannelMask(chMask)
-                                        .build()
-                                )
-                                .setBufferSizeInBytes(bufBytes)
-                                .setTransferMode(AudioTrack.MODE_STREAM)
-                            if (Build.VERSION.SDK_INT >= 26) {
-                                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                            }
-                            track = builder.build()
+                            activeInChannels = rawCh
                             activeSampleType = sampleType
+                            activeSampleRate = sampleRate
+                            activeOutChMask = outChMask
+                            activeEncoding = encoding
+                            activeBufBytes = bufBytes
                             loggedFirstWrite = false
-                            track.play()
-                            logSink("[GGPS4-AUDIO] Prepared rate=$sampleRate ch=$chCount type=$sampleType frames=$reqFrames buf=$bufBytes")
+                            track = buildAudioTrack(sampleRate, outChMask, encoding, bufBytes)
+                            logSink("[GGPS4-AUDIO] Prepared rate=$sampleRate inCh=$rawCh->outCh=$outChCount type=$sampleType buf=$bufBytes")
                         }
                     }
                     5 -> { // Write PCM
-                        if (payloadBytes != null && payloadBytes.isNotEmpty() && track != null) {
+                        if (payloadBytes != null && payloadBytes.isNotEmpty()) {
                             when (activeSampleType) {
                                 3, 4 -> { // FLOATLE (3) / FLOATBE (4)
                                     val count = payloadBytes.size / 4
@@ -143,26 +283,38 @@ class BachataAudioServer(private val socketFile: File) {
                                         val fb = ByteBuffer.wrap(payloadBytes, 0, count * 4).order(order).asFloatBuffer()
                                         val floats = FloatArray(count)
                                         fb.get(floats)
-                                        track.write(floats, 0, floats.size, AudioTrack.WRITE_BLOCKING)
+                                        val outFloats = if (activeInChannels > 2) downmixFloatToStereo(floats, activeInChannels) else floats
+                                        ensureTrackAndWriteFloats(outFloats)
                                     }
                                 }
-                                2 -> { // S16BE -> swap to LE
-                                    var i = 0
-                                    while (i + 1 < payloadBytes.size) {
-                                        val tmp = payloadBytes[i]
-                                        payloadBytes[i] = payloadBytes[i + 1]
-                                        payloadBytes[i + 1] = tmp
-                                        i += 2
+                                2 -> { // S16BE
+                                    if (activeInChannels > 2) {
+                                        ensureTrackAndWriteBytes(downmixPcm16ToStereo(payloadBytes, activeInChannels, true))
+                                    } else {
+                                        var i = 0
+                                        while (i + 1 < payloadBytes.size) {
+                                            val tmp = payloadBytes[i]
+                                            payloadBytes[i] = payloadBytes[i + 1]
+                                            payloadBytes[i + 1] = tmp
+                                            i += 2
+                                        }
+                                        ensureTrackAndWriteBytes(payloadBytes)
                                     }
-                                    track.write(payloadBytes, 0, payloadBytes.size)
                                 }
-                                else -> { // U8 (0) or S16LE (1)
-                                    track.write(payloadBytes, 0, payloadBytes.size)
+                                1 -> { // S16LE
+                                    if (activeInChannels > 2) {
+                                        ensureTrackAndWriteBytes(downmixPcm16ToStereo(payloadBytes, activeInChannels, false))
+                                    } else {
+                                        ensureTrackAndWriteBytes(payloadBytes)
+                                    }
+                                }
+                                else -> { // U8 (0)
+                                    ensureTrackAndWriteBytes(payloadBytes)
                                 }
                             }
                             if (!loggedFirstWrite) {
                                 loggedFirstWrite = true
-                                logSink("[GGPS4-AUDIO] Streaming live PCM (${payloadBytes.size} bytes, type=$activeSampleType)")
+                                logSink("[GGPS4-AUDIO] Streaming live PCM (${payloadBytes.size}B, inCh=$activeInChannels, type=$activeSampleType)")
                             }
                         }
                     }
