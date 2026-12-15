@@ -314,7 +314,8 @@ class BachataAudioServer(private val socketFile: File) {
                 var offset = 0
                 var failed = false
                 while (offset < outShorts.size && running.get()) {
-                    val cur = track ?: run {
+                    val cur = track
+                    if (cur == null) {
                         failed = true
                         break
                     }
