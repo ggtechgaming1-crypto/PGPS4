@@ -314,16 +314,21 @@ class BachataAudioServer(private val socketFile: File) {
                 var offset = 0
                 var failed = false
                 while (offset < outShorts.size && running.get()) {
-                    val w = track.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
+                    val cur = track ?: run {
+                        failed = true
+                        break
+                    }
+                    val w = cur.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
                     if (w <= 0) {
                         logSink("[GGPS4-AUDIO] Master write err=$w, rebuilding AudioTrack")
-                        try { track.stop(); track.release() } catch (_: Exception) {}
-                        track = buildMasterAudioTrack()
-                        if (track == null) {
+                        try { cur.stop(); cur.release() } catch (_: Exception) {}
+                        val rebuilt = buildMasterAudioTrack()
+                        track = rebuilt
+                        if (rebuilt == null) {
                             failed = true
                             break
                         }
-                        val retry = track.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
+                        val retry = rebuilt.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
                         if (retry <= 0) {
                             failed = true
                             break
