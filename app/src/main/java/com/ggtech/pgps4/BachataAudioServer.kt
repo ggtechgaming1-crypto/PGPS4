@@ -13,164 +13,17 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 import kotlin.math.abs
 
 class BachataAudioServer(private val socketFile: File) {
-    companion object {
-        private const val MIX_SAMPLE_RATE = 48000
-        private const val MIX_CHANNELS = 2
-        private const val MIX_FRAMES = 512
-        private const val STREAM_RING_FRAMES = 6144 // 128ms per port at 48kHz
-        private const val IDLE_PAUSE_MS = 3000L
-    }
-
     private val running = AtomicBoolean(false)
     private var bindSocket: LocalSocket? = null
     private var serverSocket: LocalServerSocket? = null
     private val clients = CopyOnWriteArrayList<LocalSocket>()
-    private val streams = CopyOnWriteArrayList<MixerStream>()
     private val nextClientId = AtomicInteger(1)
-    private val mixerLock = ReentrantLock()
-    private val mixerCond = mixerLock.newCondition()
     @Volatile private var logSink: (String) -> Unit = {}
-
-    private class MixerStream(val id: Int) {
-        private val lock = ReentrantLock()
-        private val spaceCond = lock.newCondition()
-        private val drainCond = lock.newCondition()
-        private val ring = ShortArray(STREAM_RING_FRAMES * MIX_CHANNELS)
-        private var readPos = 0
-        private var writePos = 0
-        private var countFrames = 0
-        @Volatile private var paused = false
-        @Volatile private var writtenInputFrames = 0
-
-        fun reset(pausedState: Boolean) {
-            lock.withLock {
-                readPos = 0
-                writePos = 0
-                countFrames = 0
-                paused = pausedState
-                writtenInputFrames = 0
-                spaceCond.signalAll()
-                drainCond.signalAll()
-            }
-        }
-
-        fun setPaused(state: Boolean) {
-            lock.withLock {
-                paused = state
-                spaceCond.signalAll()
-            }
-        }
-
-        fun pointerFrames(): Int = writtenInputFrames
-
-        fun hasData(): Boolean = lock.withLock { !paused && countFrames > 0 }
-
-        fun drain(maxWaitMs: Long) {
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMs)
-            lock.withLock {
-                while (!paused && countFrames > 0) {
-                    val rem = deadline - System.nanoTime()
-                    if (rem <= 0L) break
-                    try {
-                        drainCond.awaitNanos(rem)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                }
-            }
-        }
-
-        fun pushStereo(stereoShorts: ShortArray, inputFrames: Int, isRunning: () -> Boolean) {
-            val totalFrames = stereoShorts.size / MIX_CHANNELS
-            if (totalFrames <= 0) return
-            var srcFrame = 0
-            while (srcFrame < totalFrames && isRunning()) {
-                val chunk = minOf(totalFrames - srcFrame, STREAM_RING_FRAMES)
-                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(120L)
-                lock.withLock {
-                    while ((STREAM_RING_FRAMES - countFrames) < chunk && isRunning()) {
-                        if (paused) break
-                        val rem = deadline - System.nanoTime()
-                        if (rem <= 0L) {
-                            val need = chunk - (STREAM_RING_FRAMES - countFrames)
-                            val drop = minOf(need, countFrames)
-                            readPos = (readPos + drop) % STREAM_RING_FRAMES
-                            countFrames -= drop
-                            break
-                        }
-                        try {
-                            spaceCond.awaitNanos(rem)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    }
-                    if (!isRunning()) return
-                    val free = STREAM_RING_FRAMES - countFrames
-                    if (free < chunk) {
-                        val drop = minOf(chunk - free, countFrames)
-                        readPos = (readPos + drop) % STREAM_RING_FRAMES
-                        countFrames -= drop
-                    }
-                    var remaining = chunk
-                    var curSrc = srcFrame
-                    while (remaining > 0) {
-                        val run = minOf(remaining, STREAM_RING_FRAMES - writePos)
-                        System.arraycopy(
-                            stereoShorts,
-                            curSrc * MIX_CHANNELS,
-                            ring,
-                            writePos * MIX_CHANNELS,
-                            run * MIX_CHANNELS
-                        )
-                        writePos = (writePos + run) % STREAM_RING_FRAMES
-                        curSrc += run
-                        remaining -= run
-                    }
-                    countFrames += chunk
-                }
-                srcFrame += chunk
-            }
-            writtenInputFrames += inputFrames
-        }
-
-        fun pullAndMix(accum: IntArray, maxFrames: Int): Int {
-            lock.withLock {
-                if (paused || countFrames <= 0) return 0
-                val take = minOf(maxFrames, countFrames)
-                var remaining = take
-                var dstIdx = 0
-                while (remaining > 0) {
-                    val run = minOf(remaining, STREAM_RING_FRAMES - readPos)
-                    val srcBase = readPos * MIX_CHANNELS
-                    val samples = run * MIX_CHANNELS
-                    for (i in 0 until samples) {
-                        accum[dstIdx + i] += ring[srcBase + i].toInt()
-                    }
-                    readPos = (readPos + run) % STREAM_RING_FRAMES
-                    dstIdx += samples
-                    remaining -= run
-                }
-                countFrames -= take
-                spaceCond.signalAll()
-                if (countFrames == 0) drainCond.signalAll()
-                return take
-            }
-        }
-    }
-
-    private fun wakeMixer() {
-        mixerLock.withLock {
-            mixerCond.signalAll()
-        }
-    }
 
     fun start(onLog: (String) -> Unit = {}) {
         stop()
@@ -184,12 +37,6 @@ class BachataAudioServer(private val socketFile: File) {
             bindSocket = local
             serverSocket = server
             running.set(true)
-
-            Thread({ runMasterMixer() }, "GGPS4-AudioMixer").apply {
-                priority = Thread.MAX_PRIORITY - 1
-                start()
-            }
-
             Thread({
                 while (running.get()) {
                     try {
@@ -203,24 +50,14 @@ class BachataAudioServer(private val socketFile: File) {
                     }
                 }
             }, "GGPS4-AudioServer").start()
-
-            logSink("[GGPS4-AUDIO] Listening on ${socketFile.absolutePath} (48kHz Stereo MasterMixer)")
+            logSink("[GGPS4-AUDIO] Listening on ${socketFile.absolutePath} (Zero-Alloc Direct AudioTrack)")
         } catch (e: Exception) {
             logSink("[GGPS4-AUDIO] Failed to start: ${e.message}")
         }
     }
 
-    private fun buildMasterAudioTrack(): AudioTrack? {
+    private fun buildAudioTrack(sampleRate: Int, outChMask: Int, encoding: Int, bufBytes: Int): AudioTrack? {
         return try {
-            val frameBytes = MIX_CHANNELS * 2
-            val minBuf = AudioTrack.getMinBufferSize(
-                MIX_SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(frameBytes * MIX_FRAMES * 2)
-            val targetBuf = maxOf(minBuf * 2, frameBytes * MIX_FRAMES * 6) // ~64ms-96ms stable stream
-            val bufBytes = ((targetBuf + frameBytes - 1) / frameBytes) * frameBytes
-
             val builder = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -230,9 +67,9 @@ class BachataAudioServer(private val socketFile: File) {
                 )
                 .setAudioFormat(
                     AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(MIX_SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .setEncoding(encoding)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(outChMask)
                         .build()
                 )
                 .setBufferSizeInBytes(bufBytes)
@@ -243,210 +80,132 @@ class BachataAudioServer(private val socketFile: File) {
             val t = builder.build()
             if (t.state == AudioTrack.STATE_INITIALIZED) {
                 t.play()
-                logSink("[GGPS4-AUDIO] Master AudioTrack ready (48000Hz Stereo S16LE, buf=$bufBytes)")
                 t
             } else {
                 try { t.release() } catch (_: Exception) {}
                 null
             }
         } catch (e: Exception) {
-            logSink("[GGPS4-AUDIO] Master AudioTrack build failed: ${e.message}")
+            logSink("[GGPS4-AUDIO] AudioTrack build failed (rate=$sampleRate enc=$encoding): ${e.message}")
             null
         }
     }
 
-    private fun runMasterMixer() {
-        var track: AudioTrack? = null
-        val accum = IntArray(MIX_FRAMES * MIX_CHANNELS)
-        val outShorts = ShortArray(MIX_FRAMES * MIX_CHANNELS)
-        var lastSoundMs = 0L
-
-        try {
-            while (running.get()) {
-                val hasReady = streams.any { it.hasData() }
-                val nowMs = System.currentTimeMillis()
-                if (!hasReady && (track == null || (nowMs - lastSoundMs) > IDLE_PAUSE_MS)) {
-                    if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                        try { track.pause() } catch (_: Exception) {}
-                    }
-                    mixerLock.withLock {
-                        if (running.get() && streams.none { it.hasData() }) {
-                            try {
-                                mixerCond.await(50L, TimeUnit.MILLISECONDS)
-                            } catch (_: InterruptedException) {}
-                        }
-                    }
-                    continue
-                }
-
-                if (track == null) {
-                    track = buildMasterAudioTrack()
-                    if (track == null) {
-                        try { Thread.sleep(50L) } catch (_: InterruptedException) {}
-                        continue
-                    }
-                }
-                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    try { track.play() } catch (_: Exception) {}
-                }
-
-                accum.fill(0)
-                var mixedMaxFrames = 0
-                for (s in streams) {
-                    val pulled = s.pullAndMix(accum, MIX_FRAMES)
-                    if (pulled > mixedMaxFrames) mixedMaxFrames = pulled
-                }
-
-                if (mixedMaxFrames > 0) {
-                    lastSoundMs = nowMs
-                    for (i in 0 until outShorts.size) {
-                        val v = accum[i]
-                        outShorts[i] = when {
-                            v > 32767 -> 32767
-                            v < -32768 -> -32768
-                            else -> v
-                        }.toShort()
-                    }
-                } else {
-                    outShorts.fill(0)
-                }
-
-                var offset = 0
-                var failed = false
-                while (offset < outShorts.size && running.get()) {
-                    val cur = track
-                    if (cur == null) {
-                        failed = true
-                        break
-                    }
-                    val w = cur.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
-                    if (w <= 0) {
-                        logSink("[GGPS4-AUDIO] Master write err=$w, rebuilding AudioTrack")
-                        try { cur.stop(); cur.release() } catch (_: Exception) {}
-                        val rebuilt = buildMasterAudioTrack()
-                        track = rebuilt
-                        if (rebuilt == null) {
-                            failed = true
-                            break
-                        }
-                        val retry = rebuilt.write(outShorts, offset, outShorts.size - offset, AudioTrack.WRITE_BLOCKING)
-                        if (retry <= 0) {
-                            failed = true
-                            break
-                        }
-                        offset += retry
-                    } else {
-                        offset += w
-                    }
-                }
-                if (failed) {
-                    try { Thread.sleep(20L) } catch (_: InterruptedException) {}
+    private fun downmixFloatToStereo(src: FloatArray, count: Int, inCh: Int, dst: FloatArray): Int {
+        val frames = count / inCh
+        if (frames <= 0) return 0
+        var s = 0
+        var d = 0
+        when (inCh) {
+            8 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val fc = src[s + 2]; val lfe = src[s + 3]
+                    val bl = src[s + 4]; val br = src[s + 5]; val sl = src[s + 6]; val sr = src[s + 7]
+                    dst[d] = (fl + 0.707f * fc + 0.5f * lfe + 0.6f * bl + 0.6f * sl).coerceIn(-1f, 1f)
+                    dst[d + 1] = (fr + 0.707f * fc + 0.5f * lfe + 0.6f * br + 0.6f * sr).coerceIn(-1f, 1f)
+                    s += 8; d += 2
                 }
             }
-        } finally {
-            try { track?.stop(); track?.release() } catch (_: Exception) {}
+            6 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val fc = src[s + 2]; val lfe = src[s + 3]
+                    val bl = src[s + 4]; val br = src[s + 5]
+                    dst[d] = (fl + 0.707f * fc + 0.5f * lfe + 0.707f * bl).coerceIn(-1f, 1f)
+                    dst[d + 1] = (fr + 0.707f * fc + 0.5f * lfe + 0.707f * br).coerceIn(-1f, 1f)
+                    s += 6; d += 2
+                }
+            }
+            4 -> {
+                for (f in 0 until frames) {
+                    val fl = src[s]; val fr = src[s + 1]; val bl = src[s + 2]; val br = src[s + 3]
+                    dst[d] = (fl + 0.707f * bl).coerceIn(-1f, 1f)
+                    dst[d + 1] = (fr + 0.707f * br).coerceIn(-1f, 1f)
+                    s += 4; d += 2
+                }
+            }
+            else -> {
+                for (f in 0 until frames) {
+                    dst[d] = src[s].coerceIn(-1f, 1f)
+                    dst[d + 1] = src[s + 1].coerceIn(-1f, 1f)
+                    s += inCh; d += 2
+                }
+            }
         }
+        return frames * 2
     }
 
-    private fun decodeToStereoShorts(payload: ByteArray, inCh: Int, sampleType: Int): ShortArray {
-        val bps = when (sampleType) {
-            0 -> 1
-            1, 2 -> 2
-            3, 4 -> 4
-            else -> 2
-        }
-        val frameBytes = inCh * bps
-        val frames = payload.size / frameBytes
-        if (frames <= 0) return ShortArray(0)
-
-        // Fast path: 2ch S16LE (most common from BachataPortBackend)
-        if (inCh == 2 && sampleType == 1) {
-            val out = ShortArray(frames * 2)
-            ByteBuffer.wrap(payload, 0, frames * 4).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out)
-            return out
-        }
-
-        val out = ShortArray(frames * 2)
-        val order = if (sampleType == 2 || sampleType == 4) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
-        val buf = ByteBuffer.wrap(payload, 0, frames * frameBytes).order(order)
-        val chVals = FloatArray(inCh)
-
-        fun readSample(): Float = when (sampleType) {
-            0 -> (((buf.get().toInt() and 0xFF) - 128) shl 8).toFloat()
-            1, 2 -> buf.short.toFloat()
-            3, 4 -> (buf.float.coerceIn(-1f, 1f)) * 32767f
-            else -> buf.short.toFloat()
-        }
-
-        var d = 0
+    private fun downmixPcm16ToStereo(
+        src: ByteArray,
+        len: Int,
+        inCh: Int,
+        bigEndian: Boolean,
+        dst: ByteArray
+    ): Int {
+        val frameBytes = inCh * 2
+        val frames = len / frameBytes
+        if (frames <= 0) return 0
+        val inBuf = ByteBuffer.wrap(src, 0, frames * frameBytes)
+            .order(if (bigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+        val outBuf = ByteBuffer.wrap(dst, 0, frames * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (f in 0 until frames) {
-            for (c in 0 until inCh) chVals[c] = readSample()
             val lVal: Float
             val rVal: Float
             when (inCh) {
-                1 -> {
-                    lVal = chVals[0]
-                    rVal = chVals[0]
-                }
-                2 -> {
-                    lVal = chVals[0]
-                    rVal = chVals[1]
-                }
-                4 -> {
-                    lVal = chVals[0] + 0.707f * chVals[2]
-                    rVal = chVals[1] + 0.707f * chVals[3]
+                8 -> {
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val fc = inBuf.short.toFloat(); val lfe = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    val sl = inBuf.short.toFloat(); val sr = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * fc + 0.5f * lfe + 0.6f * bl + 0.6f * sl
+                    rVal = fr + 0.707f * fc + 0.5f * lfe + 0.6f * br + 0.6f * sr
                 }
                 6 -> {
-                    lVal = chVals[0] + 0.707f * chVals[2] + 0.5f * chVals[3] + 0.707f * chVals[4]
-                    rVal = chVals[1] + 0.707f * chVals[2] + 0.5f * chVals[3] + 0.707f * chVals[5]
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val fc = inBuf.short.toFloat(); val lfe = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * fc + 0.5f * lfe + 0.707f * bl
+                    rVal = fr + 0.707f * fc + 0.5f * lfe + 0.707f * br
                 }
-                8 -> {
-                    lVal = chVals[0] + 0.707f * chVals[2] + 0.5f * chVals[3] + 0.6f * chVals[4] + 0.6f * chVals[6]
-                    rVal = chVals[1] + 0.707f * chVals[2] + 0.5f * chVals[3] + 0.6f * chVals[5] + 0.6f * chVals[7]
+                4 -> {
+                    val fl = inBuf.short.toFloat(); val fr = inBuf.short.toFloat()
+                    val bl = inBuf.short.toFloat(); val br = inBuf.short.toFloat()
+                    lVal = fl + 0.707f * bl
+                    rVal = fr + 0.707f * br
                 }
                 else -> {
-                    lVal = chVals[0]
-                    rVal = if (inCh > 1) chVals[1] else chVals[0]
+                    lVal = inBuf.short.toFloat()
+                    rVal = inBuf.short.toFloat()
+                    for (skip in 2 until inCh) inBuf.short
                 }
             }
-            out[d] = lVal.toInt().coerceIn(-32768, 32767).toShort()
-            out[d + 1] = rVal.toInt().coerceIn(-32768, 32767).toShort()
-            d += 2
+            outBuf.putShort(lVal.toInt().coerceIn(-32768, 32767).toShort())
+            outBuf.putShort(rVal.toInt().coerceIn(-32768, 32767).toShort())
         }
-        return out
-    }
-
-    private fun resampleStereo(src: ShortArray, srcRate: Int): ShortArray {
-        val inFrames = src.size / 2
-        if (inFrames <= 1 || srcRate == MIX_SAMPLE_RATE || srcRate <= 0) return src
-        val outFrames = ((inFrames.toLong() * MIX_SAMPLE_RATE) / srcRate).toInt().coerceAtLeast(1)
-        val out = ShortArray(outFrames * 2)
-        val step = srcRate.toDouble() / MIX_SAMPLE_RATE.toDouble()
-        for (i in 0 until outFrames) {
-            val pos = i * step
-            val idx0 = pos.toInt().coerceIn(0, inFrames - 1)
-            val idx1 = (idx0 + 1).coerceAtMost(inFrames - 1)
-            val frac = (pos - idx0).toFloat()
-            val inv = 1f - frac
-            val s0L = src[idx0 * 2].toFloat()
-            val s1L = src[idx1 * 2].toFloat()
-            val s0R = src[idx0 * 2 + 1].toFloat()
-            val s1R = src[idx1 * 2 + 1].toFloat()
-            out[i * 2] = (s0L * inv + s1L * frac).toInt().coerceIn(-32768, 32767).toShort()
-            out[i * 2 + 1] = (s0R * inv + s1R * frac).toInt().coerceIn(-32768, 32767).toShort()
-        }
-        return out
+        return frames * 4
     }
 
     private fun handleClient(client: LocalSocket, cid: Int) {
-        val stream = MixerStream(cid)
-        streams.add(stream)
-
+        var track: AudioTrack? = null
         var activeSampleType = 1
         var activeInChannels = 2
-        var activeSampleRate = MIX_SAMPLE_RATE
+        var activeInFrameBytes = 4
+        var activeSampleRate = 48000
+        var activeOutChMask = AudioFormat.CHANNEL_OUT_STEREO
+        var activeEncoding = AudioFormat.ENCODING_PCM_16BIT
+        var activeBufBytes = 0
+        var writtenFrames = 0
+        var prevUnderruns = 0
         var loggedFirstWrite = false
         var loggedNonZero = false
+
+        // Reusable per-client buffers -> zero heap allocations on hot audio write path
+        var payloadBuf = ByteArray(8192)
+        var downmixBytes = ByteArray(4096)
+        var floatInBuf = FloatArray(2048)
+        var floatOutBuf = FloatArray(1024)
+        val hdrBytes = ByteArray(5)
+        val prepFallback = ByteArray(10)
+        val minBufFallback = ByteArray(6)
         val replyBuf = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
 
         fun sendIntReply(value: Int) {
@@ -456,101 +215,316 @@ class BachataAudioServer(private val socketFile: File) {
             client.outputStream.flush()
         }
 
+        fun checkUnderrunAndGrow(cur: AudioTrack) {
+            if (Build.VERSION.SDK_INT >= 24) {
+                try {
+                    val u = cur.underrunCount
+                    if (u > prevUnderruns) {
+                        prevUnderruns = u
+                        val curFrames = cur.bufferSizeInFrames
+                        val capFrames = cur.bufferCapacityInFrames
+                        if (curFrames < capFrames) {
+                            cur.setBufferSizeInFrames((curFrames + 512).coerceAtMost(capFrames))
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
+        fun ensureTrack(): AudioTrack? {
+            if (activeBufBytes <= 0) return null
+            val existing = track
+            if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED) {
+                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    try { existing.play() } catch (_: Exception) {}
+                }
+                return existing
+            }
+            val built = buildAudioTrack(activeSampleRate, activeOutChMask, activeEncoding, activeBufBytes)
+            track = built
+            prevUnderruns = 0
+            return built
+        }
+
+        fun writeFloatsLoop(data: FloatArray, count: Int) {
+            if (count <= 0) return
+            var offset = 0
+            var retries = 0
+            while (offset < count && running.get()) {
+                val cur = ensureTrack() ?: return
+                val w = cur.write(data, offset, count - offset, AudioTrack.WRITE_BLOCKING)
+                if (w < 0) {
+                    logSink("[GGPS4-AUDIO] #$cid Float write err=$w, rebuilding AudioTrack")
+                    try { cur.stop(); cur.release() } catch (_: Exception) {}
+                    track = null
+                    retries++
+                    if (retries > 1) return
+                } else if (w == 0) {
+                    return
+                } else {
+                    offset += w
+                    checkUnderrunAndGrow(cur)
+                }
+            }
+        }
+
+        fun writeBytesLoop(data: ByteArray, len: Int) {
+            if (len <= 0) return
+            var offset = 0
+            var retries = 0
+            while (offset < len && running.get()) {
+                val cur = ensureTrack() ?: return
+                val w = cur.write(data, offset, len - offset)
+                if (w < 0) {
+                    logSink("[GGPS4-AUDIO] #$cid PCM write err=$w, rebuilding AudioTrack")
+                    try { cur.stop(); cur.release() } catch (_: Exception) {}
+                    track = null
+                    retries++
+                    if (retries > 1) return
+                } else if (w == 0) {
+                    return
+                } else {
+                    offset += w
+                    checkUnderrunAndGrow(cur)
+                }
+            }
+        }
+
+        fun scanPcm16Peak(buf: ByteArray, len: Int): Int {
+            var peak = 0
+            var i = 0
+            while (i + 1 < len) {
+                val lo = buf[i].toInt() and 0xFF
+                val hi = buf[i + 1].toInt()
+                val sample = (hi shl 8) or lo
+                val a = abs(sample)
+                if (a > peak) peak = a
+                i += 2
+            }
+            return peak
+        }
+
         try {
             val input = DataInputStream(client.inputStream)
-            val hdrBytes = ByteArray(5)
             while (running.get()) {
                 input.readFully(hdrBytes)
                 val hdr = ByteBuffer.wrap(hdrBytes).order(ByteOrder.LITTLE_ENDIAN)
                 val code = hdr.get().toInt() and 0xFF
                 val size = hdr.int
                 if (size < 0 || size > 4 * 1024 * 1024) break
-                val payloadBytes = if (size > 0) {
-                    ByteArray(size).also { input.readFully(it) }
-                } else null
+                if (size > 0) {
+                    if (size > payloadBuf.size) {
+                        payloadBuf = ByteArray(size)
+                    }
+                    input.readFully(payloadBuf, 0, size)
+                }
 
                 when (code) {
-                    0 -> { // CLOSE: release buffer but keep socket open for reuse
-                        stream.reset(pausedState = true)
+                    0 -> { // CLOSE: release track cleanly, keep socket open for port reuse
+                        val cur = track
+                        if (cur != null) {
+                            try { cur.pause(); cur.flush(); cur.release() } catch (_: Exception) {}
+                            track = null
+                        }
+                        writtenFrames = 0
+                        prevUnderruns = 0
                         loggedFirstWrite = false
                         loggedNonZero = false
-                        logSink("[GGPS4-AUDIO] #$cid CLOSE (kept socket open)")
+                        logSink("[GGPS4-AUDIO] #$cid CLOSE (track released, socket kept open)")
                     }
                     1 -> { // START
-                        stream.setPaused(false)
-                        wakeMixer()
+                        val cur = ensureTrack()
+                        if (cur != null && cur.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            try { cur.play() } catch (_: Exception) {}
+                        }
                     }
                     2 -> { // STOP
-                        stream.reset(pausedState = true)
+                        val cur = track
+                        if (cur != null) {
+                            try { cur.stop(); cur.flush() } catch (_: Exception) {}
+                        }
+                        writtenFrames = 0
                     }
                     3 -> { // PAUSE
-                        stream.setPaused(true)
+                        val cur = track
+                        if (cur != null) {
+                            try { cur.pause() } catch (_: Exception) {}
+                        }
                     }
                     4 -> { // PREPARE (channels:u8, sampleType:u8, sampleRate:u32 LE, bufferFrames:u32 LE)
-                        val prepBytes = if (payloadBytes != null && payloadBytes.size >= 10) {
-                            payloadBytes
+                        val prepSrc = if (size >= 10) {
+                            payloadBuf
                         } else {
-                            ByteArray(10).also { input.readFully(it) }
+                            input.readFully(prepFallback, 0, 10)
+                            prepFallback
                         }
-                        val payload = ByteBuffer.wrap(prepBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        val payload = ByteBuffer.wrap(prepSrc, 0, 10).order(ByteOrder.LITTLE_ENDIAN)
                         val rawCh = (payload.get().toInt() and 0xFF).coerceIn(1, 8)
                         val sampleType = payload.get().toInt() and 0xFF
                         val sampleRate = payload.int.coerceIn(8000, 192000)
                         val reqFrames = payload.int.coerceAtLeast(256)
 
+                        val outChCount = if (rawCh == 1) 1 else 2
+                        val outChMask = if (rawCh == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+                        val encoding = when (sampleType) {
+                            0 -> AudioFormat.ENCODING_PCM_8BIT
+                            1, 2 -> AudioFormat.ENCODING_PCM_16BIT
+                            3, 4 -> AudioFormat.ENCODING_PCM_FLOAT
+                            else -> AudioFormat.ENCODING_PCM_16BIT
+                        }
+                        val bytesPerSample = when (sampleType) {
+                            0 -> 1
+                            1, 2 -> 2
+                            3, 4 -> 4
+                            else -> 2
+                        }
+                        val inFrameBytes = (rawCh * bytesPerSample).coerceAtLeast(1)
+                        val outFrameBytes = outChCount * bytesPerSample
+                        val minBuf = AudioTrack.getMinBufferSize(sampleRate, outChMask, encoding)
+                            .coerceAtLeast(outFrameBytes * 512)
+                        // Balanced ~45-85ms buffer: avoids 360ms lag while preventing Bluetooth/load underruns
+                        val rawBuf = maxOf(minBuf * 2, reqFrames * outFrameBytes * 2, outFrameBytes * 1536)
+                        val bufBytes = ((rawBuf + outFrameBytes - 1) / outFrameBytes) * outFrameBytes
+
+                        val cur = track
+                        val canReuse = cur != null &&
+                            cur.state == AudioTrack.STATE_INITIALIZED &&
+                            activeSampleRate == sampleRate &&
+                            activeOutChMask == outChMask &&
+                            activeEncoding == encoding &&
+                            activeBufBytes == bufBytes
+
                         activeInChannels = rawCh
+                        activeInFrameBytes = inFrameBytes
                         activeSampleType = sampleType
                         activeSampleRate = sampleRate
+                        activeOutChMask = outChMask
+                        activeEncoding = encoding
+                        activeBufBytes = bufBytes
+                        writtenFrames = 0
+                        prevUnderruns = 0
                         loggedFirstWrite = false
                         loggedNonZero = false
-                        stream.reset(pausedState = false)
-                        wakeMixer()
-                        logSink("[GGPS4-AUDIO] #$cid Prepared rate=$sampleRate inCh=$rawCh type=$sampleType frames=$reqFrames -> MasterMixer")
+
+                        if (canReuse && cur != null) {
+                            try {
+                                cur.flush()
+                                if (cur.playState != AudioTrack.PLAYSTATE_PLAYING) cur.play()
+                            } catch (_: Exception) {}
+                            logSink("[GGPS4-AUDIO] #$cid Reused track rate=$sampleRate inCh=$rawCh->outCh=$outChCount type=$sampleType buf=$bufBytes")
+                        } else {
+                            if (cur != null) {
+                                try { cur.stop(); cur.release() } catch (_: Exception) {}
+                            }
+                            track = buildAudioTrack(sampleRate, outChMask, encoding, bufBytes)
+                            logSink("[GGPS4-AUDIO] #$cid Prepared rate=$sampleRate inCh=$rawCh->outCh=$outChCount type=$sampleType buf=$bufBytes")
+                        }
                     }
                     5 -> { // WRITE PCM
-                        if (payloadBytes != null && payloadBytes.isNotEmpty()) {
-                            val stereo = decodeToStereoShorts(payloadBytes, activeInChannels, activeSampleType)
-                            if (stereo.isNotEmpty()) {
-                                val inFrames = stereo.size / 2
-                                val resampled = if (activeSampleRate != MIX_SAMPLE_RATE) {
-                                    resampleStereo(stereo, activeSampleRate)
-                                } else {
-                                    stereo
+                        if (size > 0) {
+                            when (activeSampleType) {
+                                3, 4 -> { // FLOATLE (3) / FLOATBE (4)
+                                    val count = size / 4
+                                    if (count > 0) {
+                                        if (floatInBuf.size < count) floatInBuf = FloatArray(count)
+                                        val order = if (activeSampleType == 4) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+                                        ByteBuffer.wrap(payloadBuf, 0, count * 4).order(order).asFloatBuffer()
+                                            .get(floatInBuf, 0, count)
+                                        if (activeInChannels > 2) {
+                                            val needed = (count / activeInChannels) * 2
+                                            if (floatOutBuf.size < needed) floatOutBuf = FloatArray(needed)
+                                            val outCount = downmixFloatToStereo(floatInBuf, count, activeInChannels, floatOutBuf)
+                                            writeFloatsLoop(floatOutBuf, outCount)
+                                        } else {
+                                            writeFloatsLoop(floatInBuf, count)
+                                        }
+                                        if (!loggedFirstWrite) {
+                                            loggedFirstWrite = true
+                                            logSink("[GGPS4-AUDIO] #$cid First Float PCM (${size}B, inCh=$activeInChannels)")
+                                        }
+                                    }
                                 }
-                                if (!loggedFirstWrite || !loggedNonZero) {
-                                    var peak = 0
-                                    for (s in resampled) {
-                                        val a = abs(s.toInt())
-                                        if (a > peak) peak = a
+                                2 -> { // S16BE
+                                    if (activeInChannels > 2) {
+                                        val needed = (size / (activeInChannels * 2)) * 4
+                                        if (downmixBytes.size < needed) downmixBytes = ByteArray(needed)
+                                        val outLen = downmixPcm16ToStereo(payloadBuf, size, activeInChannels, true, downmixBytes)
+                                        writeBytesLoop(downmixBytes, outLen)
+                                    } else {
+                                        var i = 0
+                                        while (i + 1 < size) {
+                                            val tmp = payloadBuf[i]
+                                            payloadBuf[i] = payloadBuf[i + 1]
+                                            payloadBuf[i + 1] = tmp
+                                            i += 2
+                                        }
+                                        writeBytesLoop(payloadBuf, size)
                                     }
                                     if (!loggedFirstWrite) {
                                         loggedFirstWrite = true
-                                        logSink("[GGPS4-AUDIO] #$cid First PCM (${payloadBytes.size}B, inCh=$activeInChannels, rate=$activeSampleRate, peak=$peak)")
-                                    }
-                                    if (!loggedNonZero && peak > 0) {
-                                        loggedNonZero = true
-                                        logSink("[GGPS4-AUDIO] #$cid Active audible signal confirmed (peak=$peak)")
+                                        logSink("[GGPS4-AUDIO] #$cid First S16BE PCM (${size}B, inCh=$activeInChannels)")
                                     }
                                 }
-                                stream.setPaused(false)
-                                stream.pushStereo(resampled, inFrames) { running.get() }
-                                wakeMixer()
+                                1 -> { // S16LE (99% fast path — zero copy, zero allocation)
+                                    if (activeInChannels > 2) {
+                                        val needed = (size / (activeInChannels * 2)) * 4
+                                        if (downmixBytes.size < needed) downmixBytes = ByteArray(needed)
+                                        val outLen = downmixPcm16ToStereo(payloadBuf, size, activeInChannels, false, downmixBytes)
+                                        if (!loggedFirstWrite || !loggedNonZero) {
+                                            val peak = scanPcm16Peak(downmixBytes, outLen)
+                                            if (!loggedFirstWrite) {
+                                                loggedFirstWrite = true
+                                                logSink("[GGPS4-AUDIO] #$cid First S16LE PCM (${size}B, inCh=$activeInChannels, peak=$peak)")
+                                            }
+                                            if (!loggedNonZero && peak > 0) {
+                                                loggedNonZero = true
+                                                logSink("[GGPS4-AUDIO] #$cid Audible signal active (peak=$peak)")
+                                            }
+                                        }
+                                        writeBytesLoop(downmixBytes, outLen)
+                                    } else {
+                                        if (!loggedFirstWrite || !loggedNonZero) {
+                                            val peak = scanPcm16Peak(payloadBuf, size)
+                                            if (!loggedFirstWrite) {
+                                                loggedFirstWrite = true
+                                                logSink("[GGPS4-AUDIO] #$cid First S16LE PCM (${size}B, inCh=$activeInChannels, peak=$peak)")
+                                            }
+                                            if (!loggedNonZero && peak > 0) {
+                                                loggedNonZero = true
+                                                logSink("[GGPS4-AUDIO] #$cid Audible signal active (peak=$peak)")
+                                            }
+                                        }
+                                        writeBytesLoop(payloadBuf, size)
+                                    }
+                                }
+                                else -> { // U8 (0)
+                                    writeBytesLoop(payloadBuf, size)
+                                    if (!loggedFirstWrite) {
+                                        loggedFirstWrite = true
+                                        logSink("[GGPS4-AUDIO] #$cid First U8 PCM (${size}B, inCh=$activeInChannels)")
+                                    }
+                                }
                             }
+                            writtenFrames += size / activeInFrameBytes
                         }
                     }
                     6 -> { // DRAIN
-                        stream.drain(150L)
+                        val cur = track
+                        if (cur != null) {
+                            try { cur.flush() } catch (_: Exception) {}
+                        }
                     }
-                    7 -> { // POINTER -> 4-byte LE frame count
-                        sendIntReply(stream.pointerFrames())
+                    7 -> { // POINTER -> 4-byte LE frames
+                        sendIntReply(writtenFrames)
                     }
                     8 -> { // MIN_BUFFER_SIZE -> 4-byte LE bytes
-                        val minBytes = if (payloadBytes != null && payloadBytes.size >= 6) {
-                            payloadBytes
+                        val minSrc = if (size >= 6) {
+                            payloadBuf
                         } else {
-                            ByteArray(6).also { input.readFully(it) }
+                            input.readFully(minBufFallback, 0, 6)
+                            minBufFallback
                         }
-                        val p = ByteBuffer.wrap(minBytes).order(ByteOrder.LITTLE_ENDIAN)
+                        val p = ByteBuffer.wrap(minSrc, 0, 6).order(ByteOrder.LITTLE_ENDIAN)
                         val ch = (p.get().toInt() and 0xFF).coerceIn(1, 8)
                         val st = p.get().toInt() and 0xFF
                         val sr = p.int.coerceIn(8000, 192000)
@@ -568,14 +542,16 @@ class BachataAudioServer(private val socketFile: File) {
                 }
             }
         } catch (_: EOFException) {
-            // Normal socket close by native runtime
+            // Normal socket close
         } catch (e: Exception) {
             if (running.get()) {
                 logSink("[GGPS4-AUDIO] #$cid Client ended: ${e.message}")
             }
         } finally {
-            streams.remove(stream)
-            stream.reset(pausedState = true)
+            val cur = track
+            if (cur != null) {
+                try { cur.stop(); cur.release() } catch (_: Exception) {}
+            }
             try { client.close() } catch (_: Exception) {}
             clients.remove(client)
         }
@@ -583,9 +559,6 @@ class BachataAudioServer(private val socketFile: File) {
 
     fun stop() {
         running.set(false)
-        wakeMixer()
-        for (s in streams) s.reset(pausedState = true)
-        streams.clear()
         for (c in clients) {
             try { c.close() } catch (_: Exception) {}
         }
