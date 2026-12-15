@@ -1018,43 +1018,119 @@ class MainActivity : ComponentActivity() {
                 val gamesRoot = File(Environment.getExternalStorageDirectory(), "PGPS4/games").apply { mkdirs() }
                 val outDir = File(gamesRoot, rawFolder).apply { mkdirs() }
 
-                var lastUiMs = 0L
-                val listener = object : PkgProgressListener {
-                    override fun onProgress(doneBytes: Long, totalBytes: Long, currentFile: String?) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiMs < 150L && doneBytes < totalBytes) return
-                        lastUiMs = now
-                        val frac = if (totalBytes > 0L) (doneBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-                        val pct = (frac * 100f).toInt()
-                        val doneMb = doneBytes / (1024L * 1024L)
-                        val totMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
-                        val cur = currentFile?.substringAfterLast('/')?.take(28) ?: ""
-                        runOnUiThread {
-                            pkgInstallProgressState.value = frac
-                            pkgInstallStatusState.value = "Installing $rawFolder: $pct% ($doneMb/$totMb MB) $cur"
+                fun fmtBytes(bytes: Long): String {
+                    val b = bytes.coerceAtLeast(0L)
+                    return if (b >= 1024L * 1024L * 1024L) {
+                        String.format(java.util.Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+                    } else {
+                        String.format(java.util.Locale.US, "%.0f MB", b / (1024.0 * 1024.0))
+                    }
+                }
+
+                fun fmtEta(sec: Long): String {
+                    if (sec <= 0L || sec > 36000L) return ""
+                    val m = sec / 60L
+                    val s = sec % 60L
+                    return if (m > 0L) " • ETA ${m}m ${s}s" else " • ETA ${s}s"
+                }
+
+                fun dirSizeBytes(dir: File): Long {
+                    var sum = 0L
+                    val stack = java.util.ArrayDeque<File>()
+                    stack.add(dir)
+                    while (stack.isNotEmpty()) {
+                        val f = stack.removeLast()
+                        val children = f.listFiles() ?: continue
+                        for (c in children) {
+                            if (c.isDirectory) stack.add(c) else sum += c.length()
                         }
                     }
+                    return sum
+                }
+
+                val pkgFileBytes = pkgFile.length().coerceAtLeast(1L)
+                val startMs = System.currentTimeMillis()
+                val lastNativeCbMs = java.util.concurrent.atomic.AtomicLong(0L)
+                val lastUiMs = java.util.concurrent.atomic.AtomicLong(0L)
+                val extractRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+
+                fun pushProgress(doneRaw: Long, totalRaw: Long, currentFile: String?, force: Boolean = false) {
+                    val now = System.currentTimeMillis()
+                    if (!force && now - lastUiMs.get() < 150L && doneRaw < totalRaw) return
+                    lastUiMs.set(now)
+                    val total = if (totalRaw > 0L) totalRaw else pkgFileBytes
+                    val done = doneRaw.coerceIn(0L, total)
+                    val rem = (total - done).coerceAtLeast(0L)
+                    val frac = (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+                    val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                    val remPct = (100 - pct).coerceIn(0, 100)
+                    val elapsedSec = ((now - startMs).coerceAtLeast(250L)) / 1000.0
+                    val speedBps = done / elapsedSec
+                    val speedMb = speedBps / (1024.0 * 1024.0)
+                    val etaSec = if (speedBps > 65536.0 && rem > 0L) (rem / speedBps).toLong() else 0L
+                    val speedStr = if (speedMb >= 0.5) String.format(java.util.Locale.US, " • %.1f MB/s", speedMb) else ""
+                    val etaStr = fmtEta(etaSec)
+                    val cur = currentFile?.substringAfterLast('/')?.take(26)?.takeIf { it.isNotBlank() }
+                    val curPart = if (cur != null) " • $cur" else ""
+                    val msg = "$rawFolder | Done: ${fmtBytes(done)} ($pct%) • Left: ${fmtBytes(rem)} ($remPct%) / ${fmtBytes(total)}$speedStr$etaStr$curPart"
+                    runOnUiThread {
+                        pkgInstallProgressState.value = frac
+                        pkgInstallStatusState.value = msg
+                    }
+                }
+
+                val listener = object : PkgProgressListener {
+                    override fun onProgress(doneBytes: Long, totalBytes: Long, currentFile: String?) {
+                        lastNativeCbMs.set(System.currentTimeMillis())
+                        pushProgress(doneBytes, totalBytes, currentFile, force = doneBytes >= totalBytes && totalBytes > 0L)
+                    }
+                }
+
+                val pollThread = Thread({
+                    while (extractRunning.get()) {
+                        try {
+                            Thread.sleep(600L)
+                            if (!extractRunning.get()) break
+                            val now = System.currentTimeMillis()
+                            if (now - lastNativeCbMs.get() >= 1100L) {
+                                val written = dirSizeBytes(outDir)
+                                val estCap = (pkgFileBytes * 98L) / 100L
+                                pushProgress(written.coerceAtMost(estCap), pkgFileBytes, null, force = true)
+                            }
+                        } catch (_: Throwable) {
+                            break
+                        }
+                    }
+                }, "PGPS4-PkgProgressPoll").apply {
+                    isDaemon = true
+                    start()
                 }
 
                 runOnUiThread {
-                    pkgInstallStatusState.value = "Unpacking $rawFolder to PGPS4/games/$rawFolder..."
+                    pkgInstallStatusState.value = "$rawFolder | Done: 0 MB (0%) • Left: ${fmtBytes(pkgFileBytes)} (100%) / ${fmtBytes(pkgFileBytes)}"
                 }
 
-                var res = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PkgExtractor.nativeExtract(pfd.fd, outDir.absolutePath, null, listener)
-                }
-                if (res.status == PkgStatus.NEED_PASSCODE) {
-                    runOnUiThread {
-                        pkgInstallStatusState.value = "Retrying $rawFolder with fPKG default passcode..."
+                val res = try {
+                    var r = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PkgExtractor.nativeExtract(pfd.fd, outDir.absolutePath, null, listener)
                     }
-                    res = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PkgExtractor.nativeExtract(
-                            pfd.fd,
-                            outDir.absolutePath,
-                            "00000000000000000000000000000000",
-                            listener
-                        )
+                    if (r.status == PkgStatus.NEED_PASSCODE) {
+                        runOnUiThread {
+                            pkgInstallStatusState.value = "Retrying $rawFolder with fPKG default passcode..."
+                        }
+                        r = ParcelFileDescriptor.open(pkgFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                            PkgExtractor.nativeExtract(
+                                pfd.fd,
+                                outDir.absolutePath,
+                                "00000000000000000000000000000000",
+                                listener
+                            )
+                        }
                     }
+                    r
+                } finally {
+                    extractRunning.set(false)
+                    try { pollThread.interrupt() } catch (_: Throwable) {}
                 }
 
                 runOnUiThread {
@@ -1648,6 +1724,100 @@ private fun Pgps4HomeScreen(
                 onChangeSection = onChangeSection
             )
 
+
+            if (pkgInstallActive || pkgInstallStatus.isNotEmpty()) {
+                val pctDone = (pkgInstallProgress.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
+                val pctLeft = (100 - pctDone).coerceIn(0, 100)
+                val isErrorStatus = !pkgInstallActive && (
+                    pkgInstallStatus.contains("failed", ignoreCase = true) ||
+                    pkgInstallStatus.contains("error", ignoreCase = true) ||
+                    pkgInstallStatus.contains("cancelled", ignoreCase = true) ||
+                    pkgInstallStatus.contains("passcode", ignoreCase = true)
+                )
+                val isCompleteStatus = !pkgInstallActive && !isErrorStatus && pctDone >= 100
+                val barColor = when {
+                    isErrorStatus -> Color(0xFFEF4444)
+                    isCompleteStatus -> Color(0xFF22C55E)
+                    else -> Color(0xFF00B4FF)
+                }
+                val borderColor = when {
+                    isErrorStatus -> Color(0xFF7F1D1D)
+                    isCompleteStatus -> Color(0xFF14532D)
+                    else -> Color(0xFF1D4ED8)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F1A30), RoundedCornerShape(12.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                pkgInstallActive -> "Installing PKG  •  $pctDone% Done  |  $pctLeft% Left"
+                                isCompleteStatus -> "PKG Installed  •  100% Done  |  0% Left"
+                                else -> "PKG Install Status"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (pkgInstallActive) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onCancelPkgInstall,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    color = Color(0xFFFCA5A5),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .background(Color(0xFF1E293B), RoundedCornerShape(5.dp))
+                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(5.dp))
+                    ) {
+                        val fillFraction = when {
+                            isCompleteStatus -> 1f
+                            pkgInstallActive -> pkgInstallProgress.coerceIn(0.015f, 1f)
+                            else -> pkgInstallProgress.coerceIn(0f, 1f)
+                        }
+                        if (fillFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fillFraction)
+                                    .height(10.dp)
+                                    .background(barColor, RoundedCornerShape(5.dp))
+                            )
+                        }
+                    }
+                    Text(
+                        text = pkgInstallStatus,
+                        color = Color(0xFF93C5FD),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             when (activeSection) {
                 "patches" -> PatchesSettingsTab(context = headerCtx)
                 "graphics" -> GraphicsSettingsTab(context = headerCtx)
@@ -1676,32 +1846,6 @@ private fun Pgps4HomeScreen(
                         Button(onClick = onImportSprxClick) { Text("Import PS4 .SPRX") }
 
                         Text(text = "Config: Threads=$curThreads | TSO=${if (curTso) "ON" else "OFF"} | Multiblock=${if (curMb) "ON" else "OFF"}", style = MaterialTheme.typography.bodySmall)
-                        if (pkgInstallActive || pkgInstallStatus.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0x227C4DFF), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(text = pkgInstallStatus, style = MaterialTheme.typography.bodySmall)
-                            if (pkgInstallActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .background(Color(0x33FFFFFF), RoundedCornerShape(3.dp))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(pkgInstallProgress.coerceIn(0.02f, 1f))
-                                            .height(6.dp)
-                                            .background(Color(0xFF7C4DFF), RoundedCornerShape(3.dp))
-                                    )
-                                }
-                            }
-                        }
-                    }
 
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(onClick = { onUpdateFexConfig((curThreads - 1).coerceAtLeast(1), curTso, curMb) }) { Text("T-") }
@@ -2032,33 +2176,6 @@ private fun Pgps4HomeScreen(
                             }
                         }
 
-                        // PKG Install Progress Banner (only shown while installing)
-                        if (pkgInstallActive || pkgInstallStatus.isNotEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color(0xFF121D36), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(text = pkgInstallStatus, color = Color(0xFF93C5FD), style = MaterialTheme.typography.bodySmall)
-                                if (pkgInstallActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(6.dp)
-                                            .background(Color(0x33FFFFFF), RoundedCornerShape(3.dp))
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(pkgInstallProgress.coerceIn(0.02f, 1f))
-                                                .height(6.dp)
-                                                .background(Color(0xFF38BDF8), RoundedCornerShape(3.dp))
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
                         // Optional Technical Info (hidden by default so screen stays clean)
                         if (showTechDetails) {
