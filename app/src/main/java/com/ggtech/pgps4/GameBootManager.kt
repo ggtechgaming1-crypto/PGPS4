@@ -344,7 +344,7 @@ object GameBootManager {
             val refreshMilliHz = targetHz * 1000
             val effectivePacerFps = if (fgMode != "off") 0 else fpsLock
             val drvMode = RuntimeEngine.getDriverMode(ctx)
-            val wsiPresentMode = if (thermalProfile == "turbo") "mailbox" else "fifo"
+            val wsiPresentMode = if (thermalProfile == "cool") "fifo" else "mailbox"
             val fexMaxInst = when (thermalProfile) {
                 "cool" -> "2000"
                 "balanced" -> "2500"
@@ -371,7 +371,7 @@ object GameBootManager {
                 "FEX_TSOENABLED=1",
                 "FEX_HALFBARRIERTSOENABLED=1",
                 "FEX_VECTORTSOENABLED=0",
-                "FEX_MEMCPYSETTTSOENABLED=0",
+                "FEX_MEMCPYSETTSOENABLED=0",
                 "FEX_X87REDUCEDPRECISION=1",
                 "FEX_DYNAMICL1CACHE=1",
                 "FEX_MAXINST=$fexMaxInst",
