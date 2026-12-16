@@ -344,7 +344,11 @@ object GameBootManager {
             val refreshMilliHz = targetHz * 1000
             val effectivePacerFps = if (fgMode != "off") 0 else fpsLock
             val drvMode = RuntimeEngine.getDriverMode(ctx)
-            val wsiPresentMode = if (thermalProfile == "cool") "fifo" else "mailbox"
+            val wsiPresentMode = when (thermalProfile) {
+                "cool" -> "fifo"
+                "turbo" -> "mailbox"
+                else -> "auto"
+            }
             val fexMaxInst = when (thermalProfile) {
                 "cool" -> "2000"
                 "balanced" -> "2500"
@@ -366,7 +370,6 @@ object GameBootManager {
                 "MESA_SHADER_CACHE_MAX_SIZE=2G",
                 "MESA_SHADER_CACHE_DISABLE=false",
                 "MESA_DISK_CACHE_SINGLE_FILE=1",
-                "MESA_VK_WSI_PRESENT_MODE=$wsiPresentMode",
                 "FEX_MULTIBLOCK=1",
                 "FEX_TSOENABLED=1",
                 "FEX_HALFBARRIERTSOENABLED=1",
@@ -379,6 +382,9 @@ object GameBootManager {
                 "FEX_DISABLETELEMETRY=1",
                 "FEX_SILENTLOG=${if (wantAnyLog) "0" else "1"}"
             )
+            if (wsiPresentMode != "auto") {
+                envList.add("MESA_VK_WSI_PRESENT_MODE=$wsiPresentMode")
+            }
             if (fgMode == "2x" || fgMode == "2x_hq") {
                 val zfgEngine = if (fgMode == "2x_hq") "zerofg-quality" else "zerofg"
                 envList.add("BACHATA_FG_ENGINE=$zfgEngine")

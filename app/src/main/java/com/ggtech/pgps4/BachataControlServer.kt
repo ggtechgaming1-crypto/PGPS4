@@ -100,6 +100,7 @@ object BachataControlServer {
                             }
                             if (line.startsWith("BACHATA/1 EVENT FrameGen")) {
                                 GameBootManager.onControlFrameGenEvent(line)
+                                continue
                             }
                             if (line.startsWith("BACHATA/1 ERROR") || line.startsWith("BACHATA/1 HELLO") || line.startsWith("BACHATA/1 EVENT ")) {
                                 onLog("[PGPS4-CTRL] RX: $line")

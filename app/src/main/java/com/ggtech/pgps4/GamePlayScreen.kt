@@ -117,23 +117,10 @@ fun GamePlayScreen(
     var fpsLimit by remember { mutableStateOf(GameConfigManager.getEffectiveFpsLimit(screenCtx, titleId)) }
     var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId)) }
     val bootFgMode = remember { GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId) }
-    var liveFps by remember { mutableStateOf(0f) }
-    var liveBaseFps by remember { mutableStateOf(0f) }
-    var liveFrameMs by remember { mutableStateOf(0f) }
-    var liveFgState by remember { mutableStateOf("") }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var gpuLogEnabled by remember { mutableStateOf(GameConfigManager.isGpuDriverLogEnabled(screenCtx)) }
     var showLogPanel by remember { mutableStateOf(false) }
 
-    LaunchedEffect(showFpsPill) {
-        while (showFpsPill) {
-            liveFps = GameBootManager.getLiveFps()
-            liveBaseFps = GameBootManager.getLiveBaseFps()
-            liveFrameMs = GameBootManager.getLiveFrameTimeMs()
-            liveFgState = GameBootManager.getLiveFrameGenState()
-            delay(250L)
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -188,47 +175,13 @@ fun GamePlayScreen(
                 )
             }
 
-            // 2. Real-Time Native Vulkan FPS HUD (top-left, color-coded)
+            // 2. Real-Time Native Vulkan FPS HUD (isolated scope: zero full-screen recomposition)
             if (showFpsPill && !isDrawerOpen && !isEditMode) {
-                val fpsInt = liveFps.toInt()
-                val fpsColor = when {
-                    liveFps <= 0.1f -> Color(0xFFB0BEC5)
-                    fpsLimit == 30 && liveFps >= 27f -> Color(0xFF69F0AE)
-                    liveFps >= 50f -> Color(0xFF69F0AE)
-                    liveFps >= 25f -> Color(0xFFFFD54F)
-                    else -> Color(0xFFFF5252)
-                }
-                val zfgTag = if (bootFgMode != "off") {
-                    val modeLbl = if (bootFgMode == "2x_hq") "ZFG 2x HQ" else "ZFG 2x"
-                    val basePart = if (liveBaseFps > 0.5f) " (Base:${liveBaseFps.toInt()})" else ""
-                    val stPart = if (liveFgState.isNotBlank() && liveFgState != "active" && liveFgState != "on") " [$liveFgState]" else ""
-                    " | $modeLbl$basePart$stPart"
-                } else {
-                    if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
-                }
-                val fpsText = if (liveFps > 0.1f) {
-                    val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
-                    "$fpsInt FPS  $msStr$zfgTag"
-                } else {
-                    "-- FPS$zfgTag"
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .safeDrawingPadding()
-                        .padding(start = 10.dp, top = 6.dp)
-                        .background(Color(0xB80B0D14), RoundedCornerShape(8.dp))
-                        .border(1.dp, fpsColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = fpsText,
-                        color = fpsColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
+                IsolatedFpsHudPill(
+                    fpsLimit = fpsLimit,
+                    bootFgMode = bootFgMode,
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
             }
 
             // 3. Left-Edge Swipe Zone + Subtle Pull Handle to open Slide Bar
@@ -581,6 +534,67 @@ private fun Ds4TouchButton(
             color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun IsolatedFpsHudPill(
+    fpsLimit: Int,
+    bootFgMode: String,
+    modifier: Modifier = Modifier
+) {
+    var liveFps by remember { mutableStateOf(0f) }
+    var liveBaseFps by remember { mutableStateOf(0f) }
+    var liveFrameMs by remember { mutableStateOf(0f) }
+    var liveFgState by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            liveFps = GameBootManager.getLiveFps()
+            liveBaseFps = GameBootManager.getLiveBaseFps()
+            liveFrameMs = GameBootManager.getLiveFrameTimeMs()
+            liveFgState = GameBootManager.getLiveFrameGenState()
+            delay(500L)
+        }
+    }
+
+    val fpsInt = liveFps.toInt()
+    val fpsColor = when {
+        liveFps <= 0.1f -> Color(0xFFB0BEC5)
+        fpsLimit == 30 && liveFps >= 27f -> Color(0xFF69F0AE)
+        liveFps >= 50f -> Color(0xFF69F0AE)
+        liveFps >= 25f -> Color(0xFFFFD54F)
+        else -> Color(0xFFFF5252)
+    }
+    val zfgTag = if (bootFgMode != "off") {
+        val modeLbl = if (bootFgMode == "2x_hq") "ZFG 2x HQ" else "ZFG 2x"
+        val basePart = if (liveBaseFps > 0.5f) " (Base:${liveBaseFps.toInt()})" else ""
+        val stPart = if (liveFgState.isNotBlank() && liveFgState != "active" && liveFgState != "on") " [$liveFgState]" else ""
+        " | $modeLbl$basePart$stPart"
+    } else {
+        if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
+    }
+    val fpsText = if (liveFps > 0.1f) {
+        val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
+        "$fpsInt FPS  $msStr$zfgTag"
+    } else {
+        "-- FPS$zfgTag"
+    }
+    Box(
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(start = 10.dp, top = 6.dp)
+            .background(Color(0xB80B0D14), RoundedCornerShape(8.dp))
+            .border(1.dp, fpsColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = fpsText,
+            color = fpsColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
     }
 }

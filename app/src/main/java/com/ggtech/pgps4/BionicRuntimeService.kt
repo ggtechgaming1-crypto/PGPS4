@@ -69,11 +69,21 @@ class BionicRuntimeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
+    private val logWriteLock = Any()
+    private var cachedLogPfd: ParcelFileDescriptor? = null
+    private var cachedLogOut: FileOutputStream? = null
+
     private fun writeLine(pfd: ParcelFileDescriptor?, text: String) {
         if (pfd == null) return
-        try {
-            FileOutputStream(pfd.fileDescriptor).write((text + "\n").toByteArray(Charsets.UTF_8))
-        } catch (_: Throwable) {}
+        synchronized(logWriteLock) {
+            try {
+                if (cachedLogPfd !== pfd) {
+                    cachedLogPfd = pfd
+                    cachedLogOut = FileOutputStream(pfd.fileDescriptor)
+                }
+                cachedLogOut?.write((text + "\n").toByteArray(Charsets.UTF_8))
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun startNative(
@@ -142,7 +152,7 @@ class BionicRuntimeService : Service() {
                 val fpsReporter = Thread({
                     while (running.get()) {
                         try {
-                            Thread.sleep(250L)
+                            Thread.sleep(500L)
                             if (!running.get()) break
                             val stats = NativeFpsLimiter.getSwapchainStats()
                             if (stats.isNotEmpty() && !stats.startsWith("0.0|")) {
