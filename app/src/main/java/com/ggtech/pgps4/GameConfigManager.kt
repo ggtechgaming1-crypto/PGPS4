@@ -26,7 +26,20 @@ data class GameConfig(
     val patch60Fps: Boolean = true,
     val patchSkipIntro: Boolean = false,
     val patchNoMotionBlur: Boolean = false,
-    val fpsLimit: Int = 0
+    val fpsLimit: Int = 0,
+    val presentMode: String = "Auto",
+    val displayMode: String = "Fit",
+    val pipelineCache: Boolean = true,
+    val fsRelaxedPrecision: Boolean = true,
+    val fsrEnabled: Boolean = false,
+    val rcasEnabled: Boolean = false,
+    val directMemoryAccess: Boolean = false,
+    val isNeoMode: Boolean = false,
+    val bigCoreAffinity: Boolean = false,
+    val fexTso: Boolean = true,
+    val fexMultiblock: Boolean = true,
+    val fexX87Reduced: Boolean = true,
+    val fexMaxInst: Int = 0
 )
 
 data class TurnipDriverEntry(
@@ -41,24 +54,41 @@ object GameConfigManager {
     fun loadConfig(context: Context, titleId: String): GameConfig {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
+        fun str(n: String, d: String) = if (p.contains("${k}_$n")) (p.getString("${k}_$n", d) ?: d) else (p.getString("global_$n", d) ?: d)
+        fun bool(n: String, d: Boolean) = if (p.contains("${k}_$n")) p.getBoolean("${k}_$n", d) else p.getBoolean("global_$n", d)
+        fun int(n: String, d: Int) = if (p.contains("${k}_$n")) p.getInt("${k}_$n", d) else p.getInt("global_$n", d)
+        val defRes = RuntimeEngine.getSavedResolution(context).label
         return GameConfig(
-            runtimeMode = p.getString("${k}_runtimeMode", "GLIBC") ?: "GLIBC",
-            audioBackend = p.getString("${k}_audioBackend", "SDL") ?: "SDL",
-            isDevKit = p.getBoolean("${k}_isDevKit", false),
-            copyGPUBuffers = p.getBoolean("${k}_copyGPUBuffers", false),
-            readbacks = p.getBoolean("${k}_readbacks", false),
-            nullGpu = p.getBoolean("${k}_nullGpu", false),
-            logType = p.getString("${k}_logType", "async") ?: "async",
-            vblankDivider = p.getInt("${k}_vblankDivider", 1),
-            resLabel = p.getString("${k}_resLabel", RuntimeEngine.getSavedResolution(context).label) ?: "720p",
-            box64BigBlock = p.getInt("${k}_box64BigBlock", 0),
-            box64StrongMem = p.getInt("${k}_box64StrongMem", 2),
-            box64SafeFlags = p.getInt("${k}_box64SafeFlags", 2),
-            box64Forward = p.getInt("${k}_box64Forward", 128),
-            patch60Fps = p.getBoolean("${k}_patch60Fps", true),
-            patchSkipIntro = p.getBoolean("${k}_patchSkipIntro", false),
-            patchNoMotionBlur = p.getBoolean("${k}_patchNoMotionBlur", false),
-            fpsLimit = p.getInt("${k}_fpsLimit", p.getInt("global_fpsLimit", 0))
+            runtimeMode = str("runtimeMode", "BIONIC"),
+            audioBackend = str("audioBackend", "SDL"),
+            isDevKit = bool("isDevKit", false),
+            copyGPUBuffers = bool("copyGPUBuffers", false),
+            readbacks = bool("readbacks", false),
+            nullGpu = bool("nullGpu", false),
+            logType = str("logType", "async"),
+            vblankDivider = int("vblankDivider", 1),
+            resLabel = str("resLabel", defRes),
+            box64BigBlock = int("box64BigBlock", 0),
+            box64StrongMem = int("box64StrongMem", 2),
+            box64SafeFlags = int("box64SafeFlags", 2),
+            box64Forward = int("box64Forward", 128),
+            patch60Fps = bool("patch60Fps", true),
+            patchSkipIntro = bool("patchSkipIntro", false),
+            patchNoMotionBlur = bool("patchNoMotionBlur", false),
+            fpsLimit = int("fpsLimit", 0),
+            presentMode = str("presentMode", "Auto"),
+            displayMode = str("displayMode", "Fit"),
+            pipelineCache = bool("pipelineCache", true),
+            fsRelaxedPrecision = bool("fsRelaxedPrecision", true),
+            fsrEnabled = bool("fsrEnabled", false),
+            rcasEnabled = bool("rcasEnabled", false),
+            directMemoryAccess = bool("directMemoryAccess", false),
+            isNeoMode = bool("isNeoMode", false),
+            bigCoreAffinity = bool("bigCoreAffinity", false),
+            fexTso = bool("fexTso", true),
+            fexMultiblock = bool("fexMultiblock", true),
+            fexX87Reduced = bool("fexX87Reduced", true),
+            fexMaxInst = int("fexMaxInst", 0)
         )
     }
 
@@ -83,12 +113,28 @@ object GameConfigManager {
             .putBoolean("${k}_patchSkipIntro", cfg.patchSkipIntro)
             .putBoolean("${k}_patchNoMotionBlur", cfg.patchNoMotionBlur)
             .putInt("${k}_fpsLimit", cfg.fpsLimit)
+            .putString("${k}_presentMode", cfg.presentMode)
+            .putString("${k}_displayMode", cfg.displayMode)
+            .putBoolean("${k}_pipelineCache", cfg.pipelineCache)
+            .putBoolean("${k}_fsRelaxedPrecision", cfg.fsRelaxedPrecision)
+            .putBoolean("${k}_fsrEnabled", cfg.fsrEnabled)
+            .putBoolean("${k}_rcasEnabled", cfg.rcasEnabled)
+            .putBoolean("${k}_directMemoryAccess", cfg.directMemoryAccess)
+            .putBoolean("${k}_isNeoMode", cfg.isNeoMode)
+            .putBoolean("${k}_bigCoreAffinity", cfg.bigCoreAffinity)
+            .putBoolean("${k}_fexTso", cfg.fexTso)
+            .putBoolean("${k}_fexMultiblock", cfg.fexMultiblock)
+            .putBoolean("${k}_fexX87Reduced", cfg.fexX87Reduced)
+            .putInt("${k}_fexMaxInst", cfg.fexMaxInst)
             .apply()
-
         val resOpt = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
-        if (resOpt != null) {
-            RuntimeEngine.saveResolution(context, resOpt)
-        }
+        if (resOpt != null) RuntimeEngine.saveResolution(context, resOpt)
+        syncAllConfigJsons(context, null, k)
+    }
+
+    fun resolvePresentMode(presentMode: String, thermalProfile: String, vblankFreq: Int): String = when (presentMode) {
+        "Fifo", "Mailbox", "Immediate", "FifoRelaxed" -> presentMode
+        else -> if (thermalProfile == "turbo" && vblankFreq > 45) "Mailbox" else "Fifo"
     }
 
 
@@ -140,6 +186,7 @@ object GameConfigManager {
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString("thermal_profile", clean).apply()
+        syncAllConfigJsons(context, null, "global")
     }
 
     fun getEffectiveFpsLimit(context: Context, titleId: String): Int {
@@ -169,6 +216,7 @@ object GameConfigManager {
             .putString("${k}_zfgMode", clean)
             .putString("global_zfgMode", clean)
             .apply()
+        syncAllConfigJsons(context, null, "global")
     }
 
     fun frameGenLabel(mode: String): String = when (mode) {
@@ -186,7 +234,7 @@ object GameConfigManager {
         val clean = freq.coerceIn(10, 240)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putInt("global_vblankFreq", clean).putInt("global_fpsLimit", 0).apply()
-        applyVblankToConfigJsons(context, null, clean)
+        syncAllConfigJsons(context, null, titleId)
         listOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
             .forEach { r -> try { applyVblankToTomls(r, clean) } catch (_: Throwable) {} }
         return clean
@@ -196,14 +244,25 @@ object GameConfigManager {
         if (!root.exists()) return
         try {
             root.walkTopDown().maxDepth(5).forEach { f ->
-                if (f.isFile && f.name.equals("config.toml", true) && f.readLines().size < 25) {
-                    f.delete()
-                }
+                if (f.isFile && f.name.equals("config.toml", true) && f.readLines().size < 25) f.delete()
             }
         } catch (_: Throwable) {}
     }
 
-    private fun applyVblankToConfigJsons(context: Context, extraRoot: File?, freq: Int) {
+    fun syncAllConfigJsons(context: Context, extraRoot: File?, titleId: String = "global") {
+        val cfg = loadConfig(context, titleId)
+        val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
+            ?: RuntimeEngine.getSavedResolution(context)
+        val freq = getEffectiveVblankFrequency(context, titleId)
+        val thermal = getThermalProfile(context)
+        val present = resolvePresentMode(cfg.presentMode, thermal, freq)
+        val dispMode = if (cfg.displayMode in listOf("Fit", "Stretch", "Crop")) cfg.displayMode else "Fit"
+        val mainLog = isMainSystemLogEnabled(context)
+        val gpuLog = isGpuDriverLogEnabled(context)
+        val anyLog = mainLog || gpuLog
+        val isSyncLog = cfg.logType.equals("sync", true)
+        val audioOrd = if (cfg.audioBackend.equals("OpenAL", true)) 1 else 0
+
         val roots = linkedSetOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
         if (extraRoot != null) roots.add(extraRoot)
         val targets = linkedSetOf<File>()
@@ -221,9 +280,49 @@ object GameConfigManager {
             f.parentFile?.mkdirs()
             val raw = if (f.exists()) f.readText().trim() else ""
             val rootObj = if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
+
             val gpu = rootObj.optJSONObject("GPU") ?: JSONObject()
             gpu.put("vblank_frequency", freq)
+            gpu.put("internal_screen_width", res.width)
+            gpu.put("internal_screen_height", res.height)
+            gpu.put("window_width", res.width)
+            gpu.put("window_height", res.height)
+            gpu.put("present_mode", present)
+            gpu.put("display_mode", dispMode)
+            gpu.put("copy_gpu_buffers", cfg.copyGPUBuffers)
+            gpu.put("readbacks_mode", if (cfg.readbacks) 1 else 0)
+            gpu.put("readback_linear_images_enabled", cfg.readbacks)
+            gpu.put("direct_memory_access_enabled", cfg.directMemoryAccess)
+            gpu.put("null_gpu", cfg.nullGpu)
+            gpu.put("fs_relaxed_precision", cfg.fsRelaxedPrecision)
+            gpu.put("fsr_enabled", cfg.fsrEnabled)
+            gpu.put("rcas_enabled", cfg.rcasEnabled)
             rootObj.put("GPU", gpu)
+
+            val vk = rootObj.optJSONObject("Vulkan") ?: JSONObject()
+            vk.put("pipeline_cache_enabled", cfg.pipelineCache)
+            vk.put("pipeline_cache_archived", cfg.pipelineCache)
+            vk.put("vkvalidation_core_enabled", false)
+            vk.put("vkvalidation_enabled", false)
+            rootObj.put("Vulkan", vk)
+
+            val audio = rootObj.optJSONObject("Audio") ?: JSONObject()
+            audio.put("audio_backend", audioOrd)
+            rootObj.put("Audio", audio)
+
+            val gen = rootObj.optJSONObject("General") ?: JSONObject()
+            gen.put("dev_kit_mode", cfg.isDevKit)
+            gen.put("neo_mode", cfg.isNeoMode)
+            gen.put("big_core_affinity", cfg.bigCoreAffinity)
+            rootObj.put("General", gen)
+
+            val log = rootObj.optJSONObject("Log") ?: JSONObject()
+            log.put("enable", anyLog)
+            log.put("sync", isSyncLog)
+            log.put("type", if (isSyncLog) "sync" else "async")
+            log.put("skip_duplicate", true)
+            rootObj.put("Log", log)
+
             f.writeText(rootObj.toString(2))
         } catch (_: Throwable) {}
     }
@@ -266,6 +365,7 @@ object GameConfigManager {
             .putInt("${k}_fpsLimit", clean)
             .putInt("global_fpsLimit", clean)
             .apply()
+        syncAllConfigJsons(context, null, "global")
     }
 
     fun applyAutoConfig(context: Context, titleId: String): GameConfig {
@@ -315,7 +415,7 @@ object GameConfigManager {
         val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
             ?: RuntimeEngine.getSavedResolution(context)
 
-        applyVblankToConfigJsons(context, runtimeRoot, getEffectiveVblankFrequency(context, titleId))
+        syncAllConfigJsons(context, runtimeRoot, titleId)
         val targets = collectConfigTomls(runtimeRoot, false)
         for (file in targets) {
             try {
