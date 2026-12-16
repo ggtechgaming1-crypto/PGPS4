@@ -1932,6 +1932,8 @@ private fun Pgps4HomeScreen(
                             RuntimeEngine.resolutionOptions.forEach { opt ->
                                 Button(onClick = {
                                     RuntimeEngine.saveResolution(gpuCtx, opt)
+                                    val gCfg = GameConfigManager.loadConfig(gpuCtx, "global")
+                                    GameConfigManager.saveConfig(gpuCtx, "global", gCfg.copy(resLabel = opt.label))
                                     mainAct?.inbuiltRefreshTick?.let { it.value++ }
                                 }) { Text(if (currentRes.label == opt.label) "[✓] ${opt.label}" else opt.label) }
                             }

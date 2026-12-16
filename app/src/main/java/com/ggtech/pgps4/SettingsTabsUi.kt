@@ -122,7 +122,7 @@ fun GraphicsSettingsTab(context: Context) {
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val resLabels = listOf("540p", "720p", "900p", "1080p")
+                    val resLabels = listOf("360p", "480p", "540p", "720p", "900p", "1080p")
                     resLabels.forEach { res ->
                         if (cfg.resLabel == res) {
                             Button(onClick = { update(cfg.copy(resLabel = res), "Resolution -> $res") }) { Text(res) }
@@ -379,25 +379,71 @@ fun GraphicsSettingsTab(context: Context) {
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Game Patches & Presets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Vulkan Cache, Scaling & Shaders (Real)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                Text("Present Mode: ${cfg.presentMode} (GPU.present_mode + WSI)", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Auto", "Fifo", "Mailbox", "Immediate", "FifoRelaxed").forEach { pm ->
+                        if (cfg.presentMode == pm) {
+                            Button(onClick = { update(cfg.copy(presentMode = pm), "Present Mode -> $pm") }) { Text("✓ $pm") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(presentMode = pm), "Present Mode -> $pm") }) { Text(pm) }
+                        }
+                    }
+                }
+
+                Text("Display Mode: ${cfg.displayMode} (GPU.display_mode)", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Fit", "Stretch", "Crop").forEach { dm ->
+                        if (cfg.displayMode == dm) {
+                            Button(onClick = { update(cfg.copy(displayMode = dm), "Display -> $dm") }) { Text("✓ $dm") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(displayMode = dm), "Display -> $dm") }) { Text(dm) }
+                        }
+                    }
+                }
 
                 SettingSwitchRow(
-                    title = "60 FPS Patch",
-                    subtitle = "Unlock framerate where supported",
-                    checked = cfg.patch60Fps,
-                    onCheckedChange = { update(cfg.copy(patch60Fps = it)) }
+                    title = "Vulkan Pipeline Cache",
+                    subtitle = "Caches compiled shaders to disk (reduces stutter & heat)",
+                    checked = cfg.pipelineCache,
+                    onCheckedChange = { update(cfg.copy(pipelineCache = it), "Pipeline Cache: ${if (it) "ON" else "OFF"}") }
                 )
                 SettingSwitchRow(
-                    title = "Disable Motion Blur",
-                    subtitle = "Cleaner visuals & slightly better performance",
-                    checked = cfg.patchNoMotionBlur,
-                    onCheckedChange = { update(cfg.copy(patchNoMotionBlur = it)) }
+                    title = "FP16 Relaxed Precision",
+                    subtitle = "GPU.fs_relaxed_precision — faster & cooler on Adreno GPU",
+                    checked = cfg.fsRelaxedPrecision,
+                    onCheckedChange = { update(cfg.copy(fsRelaxedPrecision = it), "FP16 Shaders: ${if (it) "ON" else "OFF"}") }
                 )
                 SettingSwitchRow(
-                    title = "Skip Intro Videos",
-                    subtitle = "Faster boot to main menu",
-                    checked = cfg.patchSkipIntro,
-                    onCheckedChange = { update(cfg.copy(patchSkipIntro = it)) }
+                    title = "FSR Upscaling",
+                    subtitle = "GPU.fsr_enabled — AMD FidelityFX upscaler",
+                    checked = cfg.fsrEnabled,
+                    onCheckedChange = { update(cfg.copy(fsrEnabled = it), "FSR: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "RCAS Sharpening",
+                    subtitle = "GPU.rcas_enabled — OFF saves extra GPU heat per frame",
+                    checked = cfg.rcasEnabled,
+                    onCheckedChange = { update(cfg.copy(rcasEnabled = it), "RCAS: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "Direct Memory Access (DMA)",
+                    subtitle = "GPU.direct_memory_access_enabled — accuracy for some games",
+                    checked = cfg.directMemoryAccess,
+                    onCheckedChange = { update(cfg.copy(directMemoryAccess = it), "GPU DMA: ${if (it) "ON" else "OFF"}") }
+                )
+
+                Text(
+                    "Note: Game-specific XML patches (60 FPS, Motion Blur, 540p/720p) are in the Patches tab.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Button(
@@ -407,9 +453,8 @@ fun GraphicsSettingsTab(context: Context) {
                             readbacks = true,
                             copyGPUBuffers = true,
                             nullGpu = false,
-                            vblankDivider = 1,
-                            patch60Fps = true,
-                            patchNoMotionBlur = true
+                            pipelineCache = true,
+                            fsRelaxedPrecision = true
                         )
                         update(gowCfg, "Applied God of War III Glitch-Fix Preset")
                     }
@@ -469,17 +514,21 @@ fun AudioSystemSettingsTab(context: Context) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("System & Runtime", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Engine: Direct Android Bionic (shadPS4 + FEXCore)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                Text("Runtime Mode: ${cfg.runtimeMode}", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("GLIBC", "BIONIC").forEach { mode ->
-                        if (cfg.runtimeMode == mode) {
-                            Button(onClick = { update(cfg.copy(runtimeMode = mode), "Runtime -> $mode") }) { Text(mode) }
-                        } else {
-                            OutlinedButton(onClick = { update(cfg.copy(runtimeMode = mode), "Runtime -> $mode") }) { Text(mode) }
-                        }
-                    }
-                }
+                SettingSwitchRow(
+                    title = "PS4 Pro (Neo) Mode",
+                    subtitle = "General.neo_mode — spoof PS4 Pro hardware",
+                    checked = cfg.isNeoMode,
+                    onCheckedChange = { update(cfg.copy(isNeoMode = it), "Neo Mode: ${if (it) "ON" else "OFF"}") }
+                )
+
+                SettingSwitchRow(
+                    title = "Big-Core CPU Affinity",
+                    subtitle = "General.big_core_affinity — pin main threads to prime cores",
+                    checked = cfg.bigCoreAffinity,
+                    onCheckedChange = { update(cfg.copy(bigCoreAffinity = it), "Big-Core Affinity: ${if (it) "ON" else "OFF"}") }
+                )
 
                 SettingSwitchRow(
                     title = "PS4 DevKit Mode",
@@ -525,29 +574,45 @@ fun AudioSystemSettingsTab(context: Context) {
             }
         }
 
-        // 3. Box64 / JIT Tuning
+        // 3. FEXCore CPU / JIT Tuning (Real)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("CPU / JIT Tuning", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "BigBlock: ${cfg.box64BigBlock} | StrongMem: ${cfg.box64StrongMem} | SafeFlags: ${cfg.box64SafeFlags} | Forward: ${cfg.box64Forward}",
-                    style = MaterialTheme.typography.bodySmall
+                Text("FEXCore CPU / JIT Tuning (Real)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                SettingSwitchRow(
+                    title = "FEX TSO Memory Ordering",
+                    subtitle = "FEX_TSOENABLED — ON = max stability, OFF = faster/cooler CPU (may crash some games)",
+                    checked = cfg.fexTso,
+                    onCheckedChange = { update(cfg.copy(fexTso = it), "FEX TSO: ${if (it) "ON" else "OFF"}") }
                 )
+                SettingSwitchRow(
+                    title = "FEX Multiblock JIT",
+                    subtitle = "FEX_MULTIBLOCK — links JIT blocks for higher FPS",
+                    checked = cfg.fexMultiblock,
+                    onCheckedChange = { update(cfg.copy(fexMultiblock = it), "FEX Multiblock: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "FEX Fast x87 Precision",
+                    subtitle = "FEX_X87REDUCEDPRECISION — faster x87 math on ARM64",
+                    checked = cfg.fexX87Reduced,
+                    onCheckedChange = { update(cfg.copy(fexX87Reduced = it), "FEX Fast x87: ${if (it) "ON" else "OFF"}") }
+                )
+
+                val maxInstLabel = if (cfg.fexMaxInst == 0) "Auto (Thermal)" else cfg.fexMaxInst.toString()
+                Text("FEX MaxInst: $maxInstLabel (lower = cooler CPU)", style = MaterialTheme.typography.bodySmall)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(onClick = { update(cfg.copy(box64BigBlock = (cfg.box64BigBlock + 1) % 4)) }) {
-                        Text("BigBlock: ${cfg.box64BigBlock}")
-                    }
-                    OutlinedButton(onClick = { update(cfg.copy(box64StrongMem = (cfg.box64StrongMem + 1) % 4)) }) {
-                        Text("StrongMem: ${cfg.box64StrongMem}")
-                    }
-                    OutlinedButton(onClick = { update(cfg.copy(box64SafeFlags = (cfg.box64SafeFlags + 1) % 3)) }) {
-                        Text("SafeFlags: ${cfg.box64SafeFlags}")
+                    listOf(0 to "Auto", 1500 to "1500", 2000 to "2000", 2500 to "2500", 5000 to "5000").forEach { (v, lbl) ->
+                        if (cfg.fexMaxInst == v) {
+                            Button(onClick = { update(cfg.copy(fexMaxInst = v), "FEX MaxInst -> $lbl") }) { Text("✓ $lbl") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(fexMaxInst = v), "FEX MaxInst -> $lbl") }) { Text(lbl) }
+                        }
                     }
                 }
             }

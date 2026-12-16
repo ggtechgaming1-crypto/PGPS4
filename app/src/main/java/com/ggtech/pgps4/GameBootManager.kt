@@ -340,12 +340,16 @@ object GameBootManager {
             val refreshMilliHz = targetHz * 1000
             val effectivePacerFps = 0
             val drvMode = RuntimeEngine.getDriverMode(ctx)
-            val wsiPresentMode = when (thermalProfile) {
-                "cool" -> "fifo"
-                "turbo" -> "mailbox"
+            val bootCfg = GameConfigManager.loadConfig(ctx, safeId)
+            val effectivePresent = GameConfigManager.resolvePresentMode(bootCfg.presentMode, thermalProfile, vblankFreq)
+            val wsiPresentMode = when (effectivePresent) {
+                "Fifo" -> "fifo"
+                "Mailbox" -> "mailbox"
+                "Immediate" -> "immediate"
+                "FifoRelaxed" -> "fifo_relaxed"
                 else -> "auto"
             }
-            val fexMaxInst = when (thermalProfile) {
+            val fexMaxInst = if (bootCfg.fexMaxInst > 0) bootCfg.fexMaxInst.toString() else when (thermalProfile) {
                 "cool" -> "2000"
                 "balanced" -> "2500"
                 else -> "5000"
@@ -366,12 +370,12 @@ object GameBootManager {
                 "MESA_SHADER_CACHE_MAX_SIZE=2G",
                 "MESA_SHADER_CACHE_DISABLE=false",
                 "MESA_DISK_CACHE_SINGLE_FILE=1",
-                "FEX_MULTIBLOCK=1",
-                "FEX_TSOENABLED=1",
-                "FEX_HALFBARRIERTSOENABLED=1",
+                "FEX_MULTIBLOCK=${if (bootCfg.fexMultiblock) "1" else "0"}",
+                "FEX_TSOENABLED=${if (bootCfg.fexTso) "1" else "0"}",
+                "FEX_HALFBARRIERTSOENABLED=${if (bootCfg.fexTso) "1" else "0"}",
                 "FEX_VECTORTSOENABLED=0",
                 "FEX_MEMCPYSETTSOENABLED=0",
-                "FEX_X87REDUCEDPRECISION=1",
+                "FEX_X87REDUCEDPRECISION=${if (bootCfg.fexX87Reduced) "1" else "0"}",
                 "FEX_DYNAMICL1CACHE=1",
                 "FEX_MAXINST=$fexMaxInst",
                 "FEX_SMCCHECKS=mtrack",
