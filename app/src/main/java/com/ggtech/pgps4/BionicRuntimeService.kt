@@ -111,7 +111,7 @@ class BionicRuntimeService : Service() {
                     return@Thread
                 }
                 val pacerStatus = NativeFpsLimiter.installAndSet(initialFpsLimit)
-                writeLine(logPfd, "[PGPS4-FPS] $pacerStatus | lock=${if (initialFpsLimit > 0) "${initialFpsLimit}fps" else "Auto"}")
+                writeLine(logPfd, "[PGPS4-FPS] $pacerStatus | requested=${if (initialFpsLimit > 0) "${initialFpsLimit}fps" else "Auto"}")
                                 try {
                     SDLActivity.setContext(applicationContext)
                     SDLAudioManager.setContext(applicationContext)

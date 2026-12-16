@@ -116,6 +116,9 @@ fun GamePlayScreen(
     var showFpsPill by remember { mutableStateOf(GameConfigManager.isFpsOverlayEnabled(screenCtx)) }
     val vblankFreq = remember { GameConfigManager.getEffectiveVblankFrequency(screenCtx, titleId) }
     var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId)) }
+    val output = remember(titleId) { GameConfigManager.loadConfig(screenCtx, titleId) }
+    val cap = remember(titleId) { GameConfigManager.globalFpsTarget(screenCtx) }
+    var surfaceSize by remember(titleId) { mutableStateOf("pending") }
     val bootFgMode = remember { GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId) }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var gpuLogEnabled by remember { mutableStateOf(GameConfigManager.isGpuDriverLogEnabled(screenCtx)) }
@@ -133,6 +136,8 @@ fun GamePlayScreen(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
+                    // Set the backing buffer before attachment, keeping the controls full size.
+                    holder.setFixedSize(output.windowWidth, output.windowHeight)
                     var launchedW = 0
                     var launchedH = 0
                     holder.addCallback(object : SurfaceHolder.Callback {
@@ -141,10 +146,13 @@ fun GamePlayScreen(
 
                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                             if (width > 0 && height > 0 && (width != launchedW || height != launchedH)) {
+                                surfaceSize = "${width}x$height"
+                                android.util.Log.i("PGPS4-Display", "Android surface $surfaceSize")
                                 launchedW = width
                                 launchedH = height
                                 activeSurfaceRef = holder.surface
-                                applySurfaceFrameRate(holder.surface, GameConfigManager.frameGenTargetHz(vblankFreq, bootFgMode))
+                                val refresh = GameConfigManager.frameGenTargetHz(vblankFreq, bootFgMode)
+                                applySurfaceFrameRate(holder.surface, if (cap > 0) minOf(cap, refresh) else refresh)
                                 onSurfaceReady(holder.surface)
                             }
                         }
@@ -180,6 +188,7 @@ fun GamePlayScreen(
                 IsolatedFpsHudPill(
                     vblankFreq = vblankFreq,
                     bootFgMode = bootFgMode,
+                    surfaceSize = surfaceSize,
                     modifier = Modifier.align(Alignment.TopStart)
                 )
             }
@@ -323,6 +332,7 @@ fun GamePlayScreen(
                         listOf("off" to "OFF", "2x" to "2x Fast", "2x_hq" to "2x HQ").forEach { (modeVal, label) ->
                             val selected = fgMode == modeVal
                             Button(
+                                enabled = cap == 0,
                                 onClick = {
                                     fgMode = modeVal
                                     GameConfigManager.setFrameGenMode(screenCtx, titleId, modeVal)
@@ -510,6 +520,7 @@ private fun Ds4TouchButton(
 private fun IsolatedFpsHudPill(
     vblankFreq: Int,
     bootFgMode: String,
+    surfaceSize: String,
     modifier: Modifier = Modifier
 ) {
     var liveFps by remember { mutableStateOf(0f) }
@@ -545,9 +556,9 @@ private fun IsolatedFpsHudPill(
     }
     val fpsText = if (liveFps > 0.1f) {
         val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
-        "$fpsInt FPS  $msStr$zfgTag"
+        "$fpsInt FPS  $msStr$zfgTag | Surface $surfaceSize"
     } else {
-        "-- FPS$zfgTag"
+        "-- FPS$zfgTag | Surface $surfaceSize"
     }
     Box(
         modifier = modifier

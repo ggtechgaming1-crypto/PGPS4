@@ -74,6 +74,7 @@ fun Pgps4TabBar(
 
 @Composable
 fun GraphicsSettingsTab(context: Context) {
+    var thermalProfile by remember { mutableStateOf(GameConfigManager.getThermalProfile(context)) }
     var cfg by remember { mutableStateOf(GameConfigManager.loadConfig(context, "global")) }
     var statusMsg by remember { mutableStateOf("") }
     var drivers by remember { mutableStateOf(GameConfigManager.listTurnipDrivers(context)) }
@@ -81,7 +82,7 @@ fun GraphicsSettingsTab(context: Context) {
 
     fun update(newCfg: GameConfig, msg: String = "Saved") {
         cfg = newCfg
-        GameConfigManager.saveConfig(context, "global", newCfg)
+        GameConfigManager.saveConfig(context, "global", newCfg, saveDisplay = true)
         statusMsg = msg
     }
 
@@ -118,7 +119,7 @@ fun GraphicsSettingsTab(context: Context) {
                 Text("Display & Vulkan Driver", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
                 Text(
-                    "Resolution: Internal ${cfg.internalScreenWidth}x${cfg.internalScreenHeight} | Window ${cfg.windowWidth}x${cfg.windowHeight}",
+                    "All games • Requested ${cfg.internalScreenWidth}x${cfg.internalScreenHeight} | Window ${cfg.windowWidth}x${cfg.windowHeight}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 var intWText by remember(cfg.internalScreenWidth) { mutableStateOf(cfg.internalScreenWidth.toString()) }
@@ -143,7 +144,7 @@ fun GraphicsSettingsTab(context: Context) {
                                 windowWidth = ww,
                                 windowHeight = wh
                             ),
-                            "Applied GPU Resolution: Internal ${iw}x${ih}, Window ${ww}x${wh}"
+                            "All games • Requested ${iw}x${ih}, Window ${ww}x${wh}"
                         )
                     } else {
                         statusMsg = "Enter valid numbers (Width 320-3840, Height 180-2160)"
@@ -178,7 +179,7 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
-                Text("GPU.internal_screen_width / height & GPU.window_width / height", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Restart the game after changes. Window sets Android output. Internal resolution depends on game and core support.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = intWText,
@@ -235,20 +236,26 @@ fun GraphicsSettingsTab(context: Context) {
                     Button(onClick = applyResFields, modifier = Modifier.weight(1f)) { Text("APPLY RESOLUTION") }
                     OutlinedButton(
                         onClick = {
-                            intWText = "1280"; intHText = "720"; winWText = "1280"; winHText = "720"
+                            intWText = "960"; intHText = "540"; winWText = "960"; winHText = "540"
                             update(
-                                cfg.copy(resLabel = "720p", internalScreenWidth = 1280, internalScreenHeight = 720, windowWidth = 1280, windowHeight = 720),
-                                "Resolution -> Default (1280x720)"
+                                cfg.copy(resLabel = "540p", internalScreenWidth = 960, internalScreenHeight = 540, windowWidth = 960, windowHeight = 540),
+                                "Resolution -> Default (960x540)"
                             )
                         }
                     ) { Text("DEFAULT") }
                 }
 
-                var thermalProfile by remember { mutableStateOf(GameConfigManager.getThermalProfile(context)) }
+                Button(onClick = {
+                    thermalProfile = "cool"
+                    GameConfigManager.setThermalProfile(context, "cool")
+                    intWText = "960"; intHText = "540"; winWText = "960"; winHText = "540"
+                    update(cfg.copy(resLabel = "540p", internalScreenWidth = 960, internalScreenHeight = 540,
+                        windowWidth = 960, windowHeight = 540), "All games: 540p + Cool. Restart game.")
+                }) { Text("540p + Cool • All games") }
                 val thermalDesc = when (thermalProfile) {
-                    "cool" -> "Cool (Fifo VSync • Turbo OFF • 60Hz FG • 2000 JIT — Lowest Heat)"
-                    "turbo" -> "Turbo (Mailbox • Adreno Turbo ON • 120Hz FG — Max Peak FPS)"
-                    else -> "Balanced (Fifo VSync • Anti-Throttle • 60Hz FG • 2500 JIT)"
+                    "cool" -> "30 FPS target if supported • Frame generation off"
+                    "turbo" -> "Turbo • No PGPS4 FPS cap"
+                    else -> "Balanced • No PGPS4 FPS cap"
                 }
                 Text("Thermal & Efficiency: $thermalDesc", style = MaterialTheme.typography.bodySmall)
                 Row(
@@ -474,14 +481,14 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
-                var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(context, "global")) }
+                var fgMode by remember(thermalProfile) { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(context, "global")) }
                 Text(
                     "Frame Generation (ZeroFG): ${GameConfigManager.frameGenLabel(fgMode)}",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "Lightweight native Vulkan ZeroFG (No Lossless.dll — lower heat)",
+                    if (thermalProfile == "cool") "Disabled in Cool mode" else "Restart the game to apply",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -493,9 +500,9 @@ fun GraphicsSettingsTab(context: Context) {
                             statusMsg = "ZeroFG -> $label"
                         }
                         if (fgMode == modeVal) {
-                            Button(onClick = onPick) { Text(label) }
+                            Button(enabled = thermalProfile != "cool", onClick = onPick) { Text(label) }
                         } else {
-                            OutlinedButton(onClick = onPick) { Text(label) }
+                            OutlinedButton(enabled = thermalProfile != "cool", onClick = onPick) { Text(label) }
                         }
                     }
                 }
@@ -647,11 +654,6 @@ fun GraphicsSettingsTab(context: Context) {
                 Button(
                     onClick = {
                         val gowCfg = cfg.copy(
-                            resLabel = "720p",
-                            internalScreenWidth = 1280,
-                            internalScreenHeight = 720,
-                            windowWidth = 1280,
-                            windowHeight = 720,
                             readbacks = true,
                             readbacksMode = 1,
                             readbackLinearImages = true,

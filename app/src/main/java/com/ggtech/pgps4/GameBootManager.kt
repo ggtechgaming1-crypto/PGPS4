@@ -338,9 +338,10 @@ object GameBootManager {
             val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
             val targetHz = GameConfigManager.frameGenTargetHz(vblankFreq, fgMode)
             val refreshMilliHz = targetHz * 1000
-            val effectivePacerFps = 0
+            val effectivePacerFps = GameConfigManager.globalFpsTarget(ctx)
             val drvMode = RuntimeEngine.getDriverMode(ctx)
             val bootCfg = GameConfigManager.loadConfig(ctx, safeId)
+            appendBridgeLog("[PGPS4-Display] Global request ${bootCfg.internalScreenWidth}x${bootCfg.internalScreenHeight} | Output ${bootCfg.windowWidth}x${bootCfg.windowHeight} | FPS target=$effectivePacerFps (0=auto)")
             val effectivePresent = GameConfigManager.resolvePresentMode(bootCfg.presentMode, thermalProfile, vblankFreq)
             val wsiPresentMode = when (effectivePresent) {
                 "Fifo" -> "fifo"
