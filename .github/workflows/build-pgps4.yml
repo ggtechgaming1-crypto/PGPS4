@@ -60,7 +60,6 @@ jobs:
           unzip -o -j "$BACHATA_APK" \
             "lib/arm64-v8a/libbachata_native_runtime.so" \
             "lib/arm64-v8a/libbachata_lsfg_assets.so" \
-            "lib/arm64-v8a/libbachata_pkg.so" \
             "lib/arm64-v8a/libc++_shared.so" \
             "lib/arm64-v8a/libbachata_custom_vulkan.so" \
             "lib/arm64-v8a/libgsl_alloc_hook.so" \
@@ -68,6 +67,11 @@ jobs:
             "lib/arm64-v8a/libmain_hook.so" \
             "lib/arm64-v8a/libfile_redirect_hook.so" \
             -d app/src/main/jniLibs/arm64-v8a/
+          # Pin libbachata_pkg.so to v0.2.7 (v0.2.8 pkg extractor breaks with Extract failed)
+          mkdir -p /tmp/bachata_v027_pkg
+          gh release download v0.2.7 -R JICA98/Bachata-S4 -p "bachatas4-*.apk" -D /tmp/bachata_v027_pkg
+          BACHATA_PKG_APK=$(find /tmp/bachata_v027_pkg -name "*.apk" | head -n 1)
+          unzip -o -j "$BACHATA_PKG_APK" "lib/arm64-v8a/libbachata_pkg.so" -d app/src/main/jniLibs/arm64-v8a/
           unzip -o -j "$BACHATA_APK" "assets/drivers/turnip-main-27.0-f2ccbe6-bionic.zip" -d app/src/main/assets/drivers/ || true
           unzip -o -j "$BACHATA_APK" "assets/drivers/Turnip_Gen8_V36.zip" -d app/src/main/assets/drivers/ || true
           rm -rf app/src/main/assets/patches/repository/bachata-official /tmp/bachata_patch_repo
