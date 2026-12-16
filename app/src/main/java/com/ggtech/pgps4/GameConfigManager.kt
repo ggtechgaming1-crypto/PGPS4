@@ -209,6 +209,7 @@ object GameConfigManager {
         val targets = linkedSetOf<File>()
         for (r in roots) {
             cleanBrokenStubTomls(r)
+            targets.add(File(r, "user/config.json"))
             targets.add(File(r, ".local/share/shadPS4/config.json"))
             if (r.exists()) try {
                 r.walkTopDown().maxDepth(5).forEach { f ->
