@@ -39,7 +39,19 @@ data class GameConfig(
     val fexTso: Boolean = true,
     val fexMultiblock: Boolean = true,
     val fexX87Reduced: Boolean = true,
-    val fexMaxInst: Int = 0
+    val fexMaxInst: Int = 0,
+    val internalScreenWidth: Int = 1280,
+    val internalScreenHeight: Int = 720,
+    val windowWidth: Int = 1280,
+    val windowHeight: Int = 720,
+    val fullScreen: Boolean = false,
+    val fullScreenMode: String = "Windowed",
+    val readbacksMode: Int = 0,
+    val readbackLinearImages: Boolean = false,
+    val rcasAttenuation: Int = 250,
+    val hdrAllowed: Boolean = false,
+    val dumpShaders: Boolean = false,
+    val patchShaders: Boolean = false
 )
 
 data class TurnipDriverEntry(
@@ -57,25 +69,26 @@ object GameConfigManager {
         fun str(n: String, d: String) = if (p.contains("${k}_$n")) (p.getString("${k}_$n", d) ?: d) else (p.getString("global_$n", d) ?: d)
         fun bool(n: String, d: Boolean) = if (p.contains("${k}_$n")) p.getBoolean("${k}_$n", d) else p.getBoolean("global_$n", d)
         fun int(n: String, d: Int) = if (p.contains("${k}_$n")) p.getInt("${k}_$n", d) else p.getInt("global_$n", d)
-        val defRes = RuntimeEngine.getSavedResolution(context).label
+        val savedRes = RuntimeEngine.getSavedResolution(context)
+        val resLbl = str("resLabel", savedRes.label)
+        val preset = RuntimeEngine.resolutionOptions.find { it.label == resLbl } ?: savedRes
+        val rbLegacy = bool("readbacks", false)
+        val rbMode = int("readbacksMode", if (rbLegacy) 1 else 0).coerceIn(0, 2)
+        val intW = int("internalScreenWidth", preset.width).coerceIn(320, 3840)
+        val intH = int("internalScreenHeight", preset.height).coerceIn(180, 2160)
+        val winW = int("windowWidth", intW).coerceIn(320, 3840)
+        val winH = int("windowHeight", intH).coerceIn(180, 2160)
         return GameConfig(
-            runtimeMode = str("runtimeMode", "BIONIC"),
+            runtimeMode = "BIONIC",
             audioBackend = str("audioBackend", "SDL"),
             isDevKit = bool("isDevKit", false),
             copyGPUBuffers = bool("copyGPUBuffers", false),
-            readbacks = bool("readbacks", false),
+            readbacks = rbMode > 0,
             nullGpu = bool("nullGpu", false),
             logType = str("logType", "async"),
-            vblankDivider = int("vblankDivider", 1),
-            resLabel = str("resLabel", defRes),
-            box64BigBlock = int("box64BigBlock", 0),
-            box64StrongMem = int("box64StrongMem", 2),
-            box64SafeFlags = int("box64SafeFlags", 2),
-            box64Forward = int("box64Forward", 128),
-            patch60Fps = bool("patch60Fps", true),
-            patchSkipIntro = bool("patchSkipIntro", false),
-            patchNoMotionBlur = bool("patchNoMotionBlur", false),
-            fpsLimit = int("fpsLimit", 0),
+            vblankDivider = 1,
+            resLabel = resLbl,
+            fpsLimit = 0,
             presentMode = str("presentMode", "Auto"),
             displayMode = str("displayMode", "Fit"),
             pipelineCache = bool("pipelineCache", true),
@@ -88,37 +101,49 @@ object GameConfigManager {
             fexTso = bool("fexTso", true),
             fexMultiblock = bool("fexMultiblock", true),
             fexX87Reduced = bool("fexX87Reduced", true),
-            fexMaxInst = int("fexMaxInst", 0)
+            fexMaxInst = int("fexMaxInst", 0),
+            internalScreenWidth = intW,
+            internalScreenHeight = intH,
+            windowWidth = winW,
+            windowHeight = winH,
+            fullScreen = bool("fullScreen", false),
+            fullScreenMode = str("fullScreenMode", "Windowed"),
+            readbacksMode = rbMode,
+            readbackLinearImages = bool("readbackLinearImages", rbLegacy),
+            rcasAttenuation = int("rcasAttenuation", 250).coerceIn(0, 1000),
+            hdrAllowed = bool("hdrAllowed", false),
+            dumpShaders = bool("dumpShaders", false),
+            patchShaders = bool("patchShaders", false)
         )
     }
 
     fun saveConfig(context: Context, titleId: String, cfg: GameConfig) {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
+        val intW = cfg.internalScreenWidth.coerceIn(320, 3840)
+        val intH = cfg.internalScreenHeight.coerceIn(180, 2160)
+        val winW = cfg.windowWidth.coerceIn(320, 3840)
+        val winH = cfg.windowHeight.coerceIn(180, 2160)
+        val rbMode = cfg.readbacksMode.coerceIn(0, 2)
+        val matched = RuntimeEngine.resolutionOptions.find { it.width == intW && it.height == intH }
+        val cleanLabel = matched?.label ?: "${intW}x${intH}"
         p.edit()
-            .putString("${k}_runtimeMode", cfg.runtimeMode)
             .putString("${k}_audioBackend", cfg.audioBackend)
             .putBoolean("${k}_isDevKit", cfg.isDevKit)
             .putBoolean("${k}_copyGPUBuffers", cfg.copyGPUBuffers)
-            .putBoolean("${k}_readbacks", cfg.readbacks)
+            .putBoolean("${k}_readbacks", rbMode > 0)
+            .putInt("${k}_readbacksMode", rbMode)
+            .putBoolean("${k}_readbackLinearImages", cfg.readbackLinearImages)
             .putBoolean("${k}_nullGpu", cfg.nullGpu)
             .putString("${k}_logType", cfg.logType)
-            .putInt("${k}_vblankDivider", cfg.vblankDivider)
-            .putString("${k}_resLabel", cfg.resLabel)
-            .putInt("${k}_box64BigBlock", cfg.box64BigBlock)
-            .putInt("${k}_box64StrongMem", cfg.box64StrongMem)
-            .putInt("${k}_box64SafeFlags", cfg.box64SafeFlags)
-            .putInt("${k}_box64Forward", cfg.box64Forward)
-            .putBoolean("${k}_patch60Fps", cfg.patch60Fps)
-            .putBoolean("${k}_patchSkipIntro", cfg.patchSkipIntro)
-            .putBoolean("${k}_patchNoMotionBlur", cfg.patchNoMotionBlur)
-            .putInt("${k}_fpsLimit", cfg.fpsLimit)
+            .putString("${k}_resLabel", cleanLabel)
             .putString("${k}_presentMode", cfg.presentMode)
             .putString("${k}_displayMode", cfg.displayMode)
             .putBoolean("${k}_pipelineCache", cfg.pipelineCache)
             .putBoolean("${k}_fsRelaxedPrecision", cfg.fsRelaxedPrecision)
             .putBoolean("${k}_fsrEnabled", cfg.fsrEnabled)
             .putBoolean("${k}_rcasEnabled", cfg.rcasEnabled)
+            .putInt("${k}_rcasAttenuation", cfg.rcasAttenuation.coerceIn(0, 1000))
             .putBoolean("${k}_directMemoryAccess", cfg.directMemoryAccess)
             .putBoolean("${k}_isNeoMode", cfg.isNeoMode)
             .putBoolean("${k}_bigCoreAffinity", cfg.bigCoreAffinity)
@@ -126,10 +151,31 @@ object GameConfigManager {
             .putBoolean("${k}_fexMultiblock", cfg.fexMultiblock)
             .putBoolean("${k}_fexX87Reduced", cfg.fexX87Reduced)
             .putInt("${k}_fexMaxInst", cfg.fexMaxInst)
+            .putInt("${k}_internalScreenWidth", intW)
+            .putInt("${k}_internalScreenHeight", intH)
+            .putInt("${k}_windowWidth", winW)
+            .putInt("${k}_windowHeight", winH)
+            .putBoolean("${k}_fullScreen", cfg.fullScreen)
+            .putString("${k}_fullScreenMode", cfg.fullScreenMode)
+            .putBoolean("${k}_hdrAllowed", cfg.hdrAllowed)
+            .putBoolean("${k}_dumpShaders", cfg.dumpShaders)
+            .putBoolean("${k}_patchShaders", cfg.patchShaders)
             .apply()
-        val resOpt = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
-        if (resOpt != null) RuntimeEngine.saveResolution(context, resOpt)
+        if (matched != null) RuntimeEngine.saveResolution(context, matched)
         syncAllConfigJsons(context, null, k)
+    }
+
+    fun getResolutionBadge(context: Context): String {
+        val c = loadConfig(context, "global")
+        val preset = RuntimeEngine.resolutionOptions.find { it.width == c.internalScreenWidth && it.height == c.internalScreenHeight }
+        return preset?.label ?: "${c.internalScreenWidth}x${c.internalScreenHeight}"
+    }
+
+    fun getActiveConfigSummary(context: Context, titleId: String = "global"): String {
+        val c = loadConfig(context, titleId)
+        val freq = getEffectiveVblankFrequency(context, titleId)
+        val pm = resolvePresentMode(c.presentMode, getThermalProfile(context), freq)
+        return "[PGPS4-CFG] user/config.json -> Internal=${c.internalScreenWidth}x${c.internalScreenHeight} Window=${c.windowWidth}x${c.windowHeight} VBlank=${freq}Hz Present=$pm Display=${c.displayMode} Cache=${c.pipelineCache} FP16=${c.fsRelaxedPrecision} FSR=${c.fsrEnabled} RCAS=${c.rcasEnabled}(${c.rcasAttenuation}) RB=${c.readbacksMode} LinearRB=${c.readbackLinearImages} CopyBuf=${c.copyGPUBuffers} DMA=${c.directMemoryAccess} Neo=${c.isNeoMode} DevKit=${c.isDevKit} Audio=${c.audioBackend}"
     }
 
     fun resolvePresentMode(presentMode: String, thermalProfile: String, vblankFreq: Int): String = when (presentMode) {
@@ -283,20 +329,26 @@ object GameConfigManager {
 
             val gpu = rootObj.optJSONObject("GPU") ?: JSONObject()
             gpu.put("vblank_frequency", freq)
-            gpu.put("internal_screen_width", res.width)
-            gpu.put("internal_screen_height", res.height)
-            gpu.put("window_width", res.width)
-            gpu.put("window_height", res.height)
+            gpu.put("internal_screen_width", cfg.internalScreenWidth.coerceIn(320, 3840))
+            gpu.put("internal_screen_height", cfg.internalScreenHeight.coerceIn(180, 2160))
+            gpu.put("window_width", cfg.windowWidth.coerceIn(320, 3840))
+            gpu.put("window_height", cfg.windowHeight.coerceIn(180, 2160))
+            gpu.put("full_screen", cfg.fullScreen)
+            gpu.put("full_screen_mode", if (cfg.fullScreenMode in listOf("Windowed", "Fullscreen", "Borderless")) cfg.fullScreenMode else "Windowed")
             gpu.put("present_mode", present)
             gpu.put("display_mode", dispMode)
             gpu.put("copy_gpu_buffers", cfg.copyGPUBuffers)
-            gpu.put("readbacks_mode", if (cfg.readbacks) 1 else 0)
-            gpu.put("readback_linear_images_enabled", cfg.readbacks)
+            gpu.put("readbacks_mode", cfg.readbacksMode.coerceIn(0, 2))
+            gpu.put("readback_linear_images_enabled", cfg.readbackLinearImages)
             gpu.put("direct_memory_access_enabled", cfg.directMemoryAccess)
             gpu.put("null_gpu", cfg.nullGpu)
             gpu.put("fs_relaxed_precision", cfg.fsRelaxedPrecision)
             gpu.put("fsr_enabled", cfg.fsrEnabled)
             gpu.put("rcas_enabled", cfg.rcasEnabled)
+            gpu.put("rcas_attenuation", cfg.rcasAttenuation.coerceIn(0, 1000))
+            gpu.put("hdr_allowed", cfg.hdrAllowed)
+            gpu.put("dump_shaders", cfg.dumpShaders)
+            gpu.put("patch_shaders", cfg.patchShaders)
             rootObj.put("GPU", gpu)
 
             val vk = rootObj.optJSONObject("Vulkan") ?: JSONObject()

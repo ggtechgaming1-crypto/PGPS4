@@ -392,6 +392,7 @@ object GameBootManager {
                 appendBridgeLog("[PGPS4-FG] Engine=$zfgEngine | Mode=2x | Target=${targetHz}Hz | Thermal=$thermalProfile | WSI=$wsiPresentMode")
             } else {
                 appendBridgeLog("[PGPS4-FG] FrameGen=OFF | VBlank=${vblankFreq}Hz | Thermal=$thermalProfile | WSI=$wsiPresentMode")
+            appendBridgeLog(GameConfigManager.getActiveConfigSummary(ctx, safeId))
             }
 
             // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*

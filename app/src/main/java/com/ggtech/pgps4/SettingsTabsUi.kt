@@ -117,19 +117,131 @@ fun GraphicsSettingsTab(context: Context) {
             ) {
                 Text("Display & Vulkan Driver", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
-                Text("Resolution: ${cfg.resLabel}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Resolution: Internal ${cfg.internalScreenWidth}x${cfg.internalScreenHeight} | Window ${cfg.windowWidth}x${cfg.windowHeight}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                var intWText by remember(cfg.internalScreenWidth) { mutableStateOf(cfg.internalScreenWidth.toString()) }
+                var intHText by remember(cfg.internalScreenHeight) { mutableStateOf(cfg.internalScreenHeight.toString()) }
+                var winWText by remember(cfg.windowWidth) { mutableStateOf(cfg.windowWidth.toString()) }
+                var winHText by remember(cfg.windowHeight) { mutableStateOf(cfg.windowHeight.toString()) }
+
+                val applyResFields: () -> Unit = {
+                    val iw = intWText.trim().toIntOrNull()?.coerceIn(320, 3840)
+                    val ih = intHText.trim().toIntOrNull()?.coerceIn(180, 2160)
+                    val ww = winWText.trim().toIntOrNull()?.coerceIn(320, 3840)
+                    val wh = winHText.trim().toIntOrNull()?.coerceIn(180, 2160)
+                    if (iw != null && ih != null && ww != null && wh != null) {
+                        intWText = iw.toString(); intHText = ih.toString()
+                        winWText = ww.toString(); winHText = wh.toString()
+                        val matched = RuntimeEngine.resolutionOptions.find { it.width == iw && it.height == ih }
+                        update(
+                            cfg.copy(
+                                resLabel = matched?.label ?: "${iw}x${ih}",
+                                internalScreenWidth = iw,
+                                internalScreenHeight = ih,
+                                windowWidth = ww,
+                                windowHeight = wh
+                            ),
+                            "Applied GPU Resolution: Internal ${iw}x${ih}, Window ${ww}x${wh}"
+                        )
+                    } else {
+                        statusMsg = "Enter valid numbers (Width 320-3840, Height 180-2160)"
+                    }
+                }
+
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val resLabels = listOf("360p", "480p", "540p", "720p", "900p", "1080p")
-                    resLabels.forEach { res ->
-                        if (cfg.resLabel == res) {
-                            Button(onClick = { update(cfg.copy(resLabel = res), "Resolution -> $res") }) { Text(res) }
+                    RuntimeEngine.resolutionOptions.forEach { opt ->
+                        val active = cfg.internalScreenWidth == opt.width && cfg.internalScreenHeight == opt.height && cfg.windowWidth == opt.width && cfg.windowHeight == opt.height
+                        val onPickRes = {
+                            intWText = opt.width.toString(); intHText = opt.height.toString()
+                            winWText = opt.width.toString(); winHText = opt.height.toString()
+                            update(
+                                cfg.copy(
+                                    resLabel = opt.label,
+                                    internalScreenWidth = opt.width,
+                                    internalScreenHeight = opt.height,
+                                    windowWidth = opt.width,
+                                    windowHeight = opt.height
+                                ),
+                                "Resolution -> ${opt.label} (${opt.width}x${opt.height})"
+                            )
+                        }
+                        if (active) {
+                            Button(onClick = onPickRes) { Text("✓ ${opt.label}") }
                         } else {
-                            OutlinedButton(onClick = { update(cfg.copy(resLabel = res), "Resolution -> $res") }) { Text(res) }
+                            OutlinedButton(onClick = onPickRes) { Text(opt.label) }
                         }
                     }
+                }
+
+                Text("GPU.internal_screen_width / height & GPU.window_width / height", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = intWText,
+                        onValueChange = { s -> intWText = s.filter { it.isDigit() }.take(4) },
+                        label = { Text("Internal W") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyResFields() })
+                    )
+                    OutlinedTextField(
+                        value = intHText,
+                        onValueChange = { s -> intHText = s.filter { it.isDigit() }.take(4) },
+                        label = { Text("Internal H") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyResFields() })
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = winWText,
+                        onValueChange = { s -> winWText = s.filter { it.isDigit() }.take(4) },
+                        label = { Text("Window W") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyResFields() })
+                    )
+                    OutlinedTextField(
+                        value = winHText,
+                        onValueChange = { s -> winHText = s.filter { it.isDigit() }.take(4) },
+                        label = { Text("Window H") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyResFields() })
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = applyResFields, modifier = Modifier.weight(1f)) { Text("APPLY RESOLUTION") }
+                    OutlinedButton(
+                        onClick = {
+                            intWText = "1280"; intHText = "720"; winWText = "1280"; winHText = "720"
+                            update(
+                                cfg.copy(resLabel = "720p", internalScreenWidth = 1280, internalScreenHeight = 720, windowWidth = 1280, windowHeight = 720),
+                                "Resolution -> Default (1280x720)"
+                            )
+                        }
+                    ) { Text("DEFAULT") }
                 }
 
                 var thermalProfile by remember { mutableStateOf(GameConfigManager.getThermalProfile(context)) }
@@ -263,11 +375,29 @@ fun GraphicsSettingsTab(context: Context) {
             ) {
                 Text("GPU Accuracy & Glitch Fixes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
+                val rbLabel = when (cfg.readbacksMode) {
+                    1 -> "1 (Fast)"
+                    2 -> "2 (Accurate)"
+                    else -> "0 (Disabled)"
+                }
+                Text("Readbacks Mode: $rbLabel (GPU.readbacks_mode)", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "Off (0)", 1 to "Fast (1)", 2 to "Accurate (2)").forEach { (m, lbl) ->
+                        if (cfg.readbacksMode == m) {
+                            Button(onClick = { update(cfg.copy(readbacksMode = m, readbacks = m > 0), "Readbacks Mode -> $lbl") }) { Text("✓ $lbl") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(readbacksMode = m, readbacks = m > 0), "Readbacks Mode -> $lbl") }) { Text(lbl) }
+                        }
+                    }
+                }
                 SettingSwitchRow(
-                    title = "GPU Readbacks",
-                    subtitle = "Fixes invisible characters & lighting in God of War III",
-                    checked = cfg.readbacks,
-                    onCheckedChange = { update(cfg.copy(readbacks = it), "Readbacks: ${if (it) "ON" else "OFF"}") }
+                    title = "Readback Linear Images",
+                    subtitle = "GPU.readback_linear_images_enabled — fixes missing textures/lighting in some games",
+                    checked = cfg.readbackLinearImages,
+                    onCheckedChange = { update(cfg.copy(readbackLinearImages = it), "Readback Linear Images: ${if (it) "ON" else "OFF"}") }
                 )
                 SettingSwitchRow(
                     title = "Copy GPU Buffers",
@@ -440,6 +570,74 @@ fun GraphicsSettingsTab(context: Context) {
                     onCheckedChange = { update(cfg.copy(directMemoryAccess = it), "GPU DMA: ${if (it) "ON" else "OFF"}") }
                 )
 
+                var rcasAttText by remember(cfg.rcasAttenuation) { mutableStateOf(cfg.rcasAttenuation.toString()) }
+                val applyRcasAtt: () -> Unit = {
+                    val v = rcasAttText.trim().toIntOrNull()?.coerceIn(0, 1000)
+                    if (v != null) {
+                        rcasAttText = v.toString()
+                        update(cfg.copy(rcasAttenuation = v), "RCAS Attenuation -> $v")
+                    } else {
+                        statusMsg = "Enter valid RCAS Attenuation (0 - 1000)"
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = rcasAttText,
+                        onValueChange = { s -> rcasAttText = s.filter { it.isDigit() }.take(4) },
+                        label = { Text("RCAS Attenuation (0-1000)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { applyRcasAtt() })
+                    )
+                    Button(onClick = applyRcasAtt) { Text("APPLY") }
+                }
+
+                SettingSwitchRow(
+                    title = "Full Screen",
+                    subtitle = "GPU.full_screen",
+                    checked = cfg.fullScreen,
+                    onCheckedChange = { update(cfg.copy(fullScreen = it), "Full Screen: ${if (it) "ON" else "OFF"}") }
+                )
+                Text("Full Screen Mode: ${cfg.fullScreenMode} (GPU.full_screen_mode)", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Windowed", "Fullscreen", "Borderless").forEach { fm ->
+                        if (cfg.fullScreenMode == fm) {
+                            Button(onClick = { update(cfg.copy(fullScreenMode = fm), "Full Screen Mode -> $fm") }) { Text("✓ $fm") }
+                        } else {
+                            OutlinedButton(onClick = { update(cfg.copy(fullScreenMode = fm), "Full Screen Mode -> $fm") }) { Text(fm) }
+                        }
+                    }
+                }
+                SettingSwitchRow(
+                    title = "HDR Allowed",
+                    subtitle = "GPU.hdr_allowed",
+                    checked = cfg.hdrAllowed,
+                    onCheckedChange = { update(cfg.copy(hdrAllowed = it), "HDR Allowed: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "Patch Shaders",
+                    subtitle = "GPU.patch_shaders — apply shader patches when present",
+                    checked = cfg.patchShaders,
+                    onCheckedChange = { update(cfg.copy(patchShaders = it), "Patch Shaders: ${if (it) "ON" else "OFF"}") }
+                )
+                SettingSwitchRow(
+                    title = "Dump Shaders",
+                    subtitle = "GPU.dump_shaders — debug only (slower when ON)",
+                    checked = cfg.dumpShaders,
+                    onCheckedChange = { update(cfg.copy(dumpShaders = it), "Dump Shaders: ${if (it) "ON" else "OFF"}") }
+                )
+
                 Text(
                     "Note: Game-specific XML patches (60 FPS, Motion Blur, 540p/720p) are in the Patches tab.",
                     style = MaterialTheme.typography.bodySmall,
@@ -450,7 +648,13 @@ fun GraphicsSettingsTab(context: Context) {
                     onClick = {
                         val gowCfg = cfg.copy(
                             resLabel = "720p",
+                            internalScreenWidth = 1280,
+                            internalScreenHeight = 720,
+                            windowWidth = 1280,
+                            windowHeight = 720,
                             readbacks = true,
+                            readbacksMode = 1,
+                            readbackLinearImages = true,
                             copyGPUBuffers = true,
                             nullGpu = false,
                             pipelineCache = true,

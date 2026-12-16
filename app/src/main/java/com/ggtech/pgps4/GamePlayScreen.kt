@@ -133,25 +133,6 @@ fun GamePlayScreen(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
                     keepScreenOn = true
-                    try {
-                        val selRes = RuntimeEngine.getSavedResolution(ctx)
-                        val (rawW, rawH) = if (android.os.Build.VERSION.SDK_INT >= 30) {
-                            val b = ctx.getSystemService(android.view.WindowManager::class.java)?.maximumWindowMetrics?.bounds
-                            if (b != null && b.width() > 0 && b.height() > 0) b.width() to b.height()
-                            else ctx.resources.displayMetrics.widthPixels to ctx.resources.displayMetrics.heightPixels
-                        } else {
-                            ctx.resources.displayMetrics.widthPixels to ctx.resources.displayMetrics.heightPixels
-                        }
-                        val dispW = maxOf(rawW, rawH)
-                        val dispH = minOf(rawW, rawH)
-                        if (dispW > 0 && dispH > 0) {
-                            val targetH = minOf(selRes.height, dispH) and 1.inv()
-                            val targetW = minOf(((targetH.toLong() * dispW) / dispH).toInt(), dispW) and 1.inv()
-                            if (targetW >= 320 && targetH >= 180) {
-                                holder.setFixedSize(targetW, targetH)
-                            }
-                        }
-                    } catch (_: Throwable) {}
                     var launchedW = 0
                     var launchedH = 0
                     holder.addCallback(object : SurfaceHolder.Callback {

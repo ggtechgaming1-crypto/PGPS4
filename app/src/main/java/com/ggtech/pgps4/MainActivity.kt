@@ -1678,7 +1678,7 @@ private fun Pgps4HomeScreen(
             val headerTick = (headerCtx as? MainActivity)?.inbuiltRefreshTick?.value ?: 0
             val drvBadge = remember(headerTick) {
                 val d = if (RuntimeEngine.getDriverMode(headerCtx) == "turnip") "Turnip" else "System"
-                val r = RuntimeEngine.getSavedResolution(headerCtx).label
+                val r = GameConfigManager.getResolutionBadge(headerCtx)
                 "$d • $r"
             }
             Row(
@@ -1927,24 +1927,8 @@ private fun Pgps4HomeScreen(
                                 }
                             }
                         }
-                        Text(text = "Resolution (${currentRes.label}) & Vortek VRAM (${currentVram}MB)", style = MaterialTheme.typography.titleSmall)
+                        Text(text = "Runtime & SPRX Modules (Resolution is in Graphics tab)", style = MaterialTheme.typography.titleSmall)
                         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            RuntimeEngine.resolutionOptions.forEach { opt ->
-                                Button(onClick = {
-                                    RuntimeEngine.saveResolution(gpuCtx, opt)
-                                    val gCfg = GameConfigManager.loadConfig(gpuCtx, "global")
-                                    GameConfigManager.saveConfig(gpuCtx, "global", gCfg.copy(resLabel = opt.label))
-                                    mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                                }) { Text(if (currentRes.label == opt.label) "[✓] ${opt.label}" else opt.label) }
-                            }
-                        }
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(4096, 6144, 8192).forEach { mb ->
-                                Button(onClick = {
-                                    RuntimeEngine.setVortekMemoryMb(gpuCtx, mb)
-                                    mainAct?.inbuiltRefreshTick?.let { it.value++ }
-                                }) { Text(if (currentVram == mb) "[✓] ${mb / 1024}GB VRAM" else "${mb / 1024}GB VRAM") }
-                            }
                             Button(onClick = { mainAct?.launchRuntimeZipPicker() }) { Text("Import Runtime") }
                             Button(onClick = { mainAct?.launchSprxModulePicker() }) { Text("Import SPRX") }
                         }
