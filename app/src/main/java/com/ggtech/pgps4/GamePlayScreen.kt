@@ -114,7 +114,7 @@ fun GamePlayScreen(
     var isDrawerOpen by remember { mutableStateOf(false) }
     var padOpacity by remember { mutableStateOf(0.75f) }
     var showFpsPill by remember { mutableStateOf(GameConfigManager.isFpsOverlayEnabled(screenCtx)) }
-    var fpsLimit by remember { mutableStateOf(GameConfigManager.getEffectiveFpsLimit(screenCtx, titleId)) }
+    val vblankFreq = remember { GameConfigManager.getEffectiveVblankFrequency(screenCtx, titleId) }
     var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId)) }
     val bootFgMode = remember { GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId) }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
@@ -144,7 +144,7 @@ fun GamePlayScreen(
                                 launchedW = width
                                 launchedH = height
                                 activeSurfaceRef = holder.surface
-                                applySurfaceFrameRate(holder.surface, if (bootFgMode != "off") GameConfigManager.frameGenTargetHz(fpsLimit, bootFgMode) else fpsLimit)
+                                applySurfaceFrameRate(holder.surface, GameConfigManager.frameGenTargetHz(vblankFreq, bootFgMode))
                                 onSurfaceReady(holder.surface)
                             }
                         }
@@ -178,7 +178,7 @@ fun GamePlayScreen(
             // 2. Real-Time Native Vulkan FPS HUD (isolated scope: zero full-screen recomposition)
             if (showFpsPill && !isDrawerOpen && !isEditMode) {
                 IsolatedFpsHudPill(
-                    fpsLimit = fpsLimit,
+                    vblankFreq = vblankFreq,
                     bootFgMode = bootFgMode,
                     modifier = Modifier.align(Alignment.TopStart)
                 )
@@ -310,38 +310,6 @@ fun GamePlayScreen(
                         )
                     }
 
-                    Text(
-                        "FPS Lock: ${if (fpsLimit > 0) "$fpsLimit FPS" else "Auto (Unlocked)"}",
-                        color = Color(0xFFCCCCCC),
-                        fontSize = 12.sp
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        listOf(0 to "Auto", 30 to "30", 60 to "60", 120 to "120").forEach { (cap, label) ->
-                            val selected = fpsLimit == cap
-                            Button(
-                                onClick = {
-                                    fpsLimit = cap
-                                    GameConfigManager.setFpsLimit(screenCtx, titleId, cap)
-                                    val targetHz = GameConfigManager.frameGenTargetHz(cap, bootFgMode)
-                                    applySurfaceFrameRate(activeSurfaceRef, if (bootFgMode != "off") targetHz else cap)
-                                    BionicRuntimeClient.setFpsLimit(if (bootFgMode != "off") 0 else cap)
-                                    BachataControlServer.setTargetRefreshHz(targetHz)
-                                    val msg = if (cap > 0) "FPS Lock -> $cap FPS (Live + VBlank)" else "FPS Lock -> Auto (Unlocked)"
-                                    Toast.makeText(screenCtx, msg, Toast.LENGTH_SHORT).show()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (selected) Color(0xFF7C4DFF) else Color(0xFF282B38)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                modifier = Modifier.weight(1f).height(32.dp)
-                            ) {
-                                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                            }
-                        }
-                    }
 
                     Text(
                         "ZeroFG Frame Gen: ${GameConfigManager.frameGenLabel(fgMode)}",
@@ -540,7 +508,7 @@ private fun Ds4TouchButton(
 
 @Composable
 private fun IsolatedFpsHudPill(
-    fpsLimit: Int,
+    vblankFreq: Int,
     bootFgMode: String,
     modifier: Modifier = Modifier
 ) {
@@ -562,7 +530,7 @@ private fun IsolatedFpsHudPill(
     val fpsInt = liveFps.toInt()
     val fpsColor = when {
         liveFps <= 0.1f -> Color(0xFFB0BEC5)
-        fpsLimit == 30 && liveFps >= 27f -> Color(0xFF69F0AE)
+        liveFps >= (vblankFreq * 0.9f).coerceAtMost(50f) -> Color(0xFF69F0AE)
         liveFps >= 50f -> Color(0xFF69F0AE)
         liveFps >= 25f -> Color(0xFFFFD54F)
         else -> Color(0xFFFF5252)
@@ -573,7 +541,7 @@ private fun IsolatedFpsHudPill(
         val stPart = if (liveFgState.isNotBlank() && liveFgState != "active" && liveFgState != "on") " [$liveFgState]" else ""
         " | $modeLbl$basePart$stPart"
     } else {
-        if (fpsLimit > 0) " | LOCK:${fpsLimit}" else ""
+        " | VBlank:${vblankFreq}"
     }
     val fpsText = if (liveFps > 0.1f) {
         val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)

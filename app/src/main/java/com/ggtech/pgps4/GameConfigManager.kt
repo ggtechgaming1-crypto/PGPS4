@@ -175,14 +175,51 @@ object GameConfigManager {
         else -> "OFF"
     }
 
-    fun frameGenTargetHz(fpsLock: Int, fgMode: String): Int {
-        if (fgMode == "off") {
-            return if (fpsLock > 0) fpsLock else 60
+    fun getEffectiveVblankFrequency(context: Context, titleId: String = "global"): Int {
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return p.getInt("global_vblankFreq", 60).coerceIn(10, 240)
+    }
+
+    fun setVblankFrequency(context: Context, titleId: String = "global", freq: Int): Int {
+        val clean = freq.coerceIn(10, 240)
+        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        p.edit()
+            .putInt("global_vblankFreq", clean)
+            .putInt("global_fpsLimit", 0)
+            .apply()
+        try {
+            applyVblankToTomls(File(context.filesDir, "runtime"), clean)
+        } catch (_: Throwable) {}
+        return clean
+    }
+
+    private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
+        val targets = listOf(
+            File(runtimeRoot, "config.toml"),
+            File(runtimeRoot, "config/config.toml"),
+            File(runtimeRoot, "shadPS4/config.toml"),
+            File(runtimeRoot, ".config/shadPS4/config.toml"),
+            File(runtimeRoot, ".local/share/shadPS4/config.toml"),
+            File(runtimeRoot, "user/config.toml")
+        )
+        for (file in targets) {
+            try {
+                if (!file.exists()) continue
+                var txt = file.readText()
+                txt = replaceToml(txt, "vblankDivider", "1")
+                txt = replaceToml(txt, "vblankFrequency", freq.toString())
+                txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", freq.toString())
+                file.writeText(txt)
+            } catch (_: Throwable) {}
         }
-        return when (fpsLock) {
-            30 -> 60
-            60, 120 -> 120
-            else -> 120
+    }
+
+    fun frameGenTargetHz(vblankFreq: Int, fgMode: String): Int {
+        val base = vblankFreq.coerceIn(10, 240)
+        return if (fgMode == "off") {
+            base.coerceIn(24, 120)
+        } else {
+            (base * 2).coerceIn(60, 120)
         }
     }
 
@@ -262,18 +299,10 @@ object GameConfigManager {
                 var txt = file.readText()
                 txt = replaceToml(txt, "screenWidth", res.width.toString())
                 txt = replaceToml(txt, "screenHeight", res.height.toString())
-                val effFps = getEffectiveFpsLimit(context, titleId)
-                // Keep 60Hz guest VBlank for 30 FPS lock so 60Hz games do not run in slow-motion;
-                // NativeFpsLimiter enforces the hard 30/60/120 FPS frame pacer on Swapchain::AcquireNextImage.
-                val targetVblankFreq = when (effFps) {
-                    30 -> 60
-                    60 -> 60
-                    120 -> 120
-                    else -> (60 * cfg.vblankDivider.coerceIn(1, 4))
-                }
-                txt = replaceToml(txt, "vblankDivider", cfg.vblankDivider.toString())
+                val targetVblankFreq = getEffectiveVblankFrequency(context, titleId)
+                txt = replaceToml(txt, "vblankDivider", "1")
                 txt = replaceToml(txt, "vblankFrequency", targetVblankFreq.toString())
-                txt = replaceToml(txt, "vblank_frequency", targetVblankFreq.toString())
+                txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", targetVblankFreq.toString())
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "shouldCopyGPUBuffers", cfg.copyGPUBuffers.toString())
@@ -316,6 +345,19 @@ object GameConfigManager {
             regex.replace(content, "$1$key = $value")
         } else {
             content
+        }
+    }
+
+    private fun upsertTomlInSection(content: String, section: String, key: String, value: String): String {
+        val keyRegex = Regex("""(?m)^(\s*)$key\s*=\s*.*$""")
+        if (keyRegex.containsMatchIn(content)) {
+            return keyRegex.replace(content) { m -> "${m.groupValues[1]}$key = $value" }
+        }
+        val secRegex = Regex("""(?m)^\[$section\]\s*$""")
+        return if (secRegex.containsMatchIn(content)) {
+            secRegex.replace(content) { m -> "${m.value.trimEnd()}\n$key = $value" }
+        } else {
+            content.trimEnd() + "\n\n[$section]\n$key = $value\n"
         }
     }
 

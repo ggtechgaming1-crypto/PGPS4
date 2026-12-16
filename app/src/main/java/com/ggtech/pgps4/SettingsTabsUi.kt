@@ -15,6 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -290,22 +294,53 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 )
 
+                var vblankInput by remember {
+                    mutableStateOf(GameConfigManager.getEffectiveVblankFrequency(context, "global").toString())
+                }
+                var activeVblank by remember {
+                    mutableStateOf(GameConfigManager.getEffectiveVblankFrequency(context, "global"))
+                }
+                val applyVblank: () -> Unit = {
+                    val parsed = vblankInput.trim().toIntOrNull()
+                    if (parsed != null && parsed in 10..240) {
+                        val saved = GameConfigManager.setVblankFrequency(context, "global", parsed)
+                        activeVblank = saved
+                        vblankInput = saved.toString()
+                        update(cfg, "GPU.vblank_frequency -> $saved (Applied)")
+                    } else {
+                        update(cfg, "Enter valid Vblank Frequency (10 - 240)")
+                    }
+                }
                 Text(
-                    "FPS Lock: ${if (cfg.fpsLimit > 0) "${cfg.fpsLimit} FPS" else "Auto (Unlocked)"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold
+                    "Vblank Frequency",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0 to "Auto", 30 to "30 FPS", 60 to "60 FPS", 120 to "120 FPS").forEach { (cap, label) ->
-                        val onPick: () -> Unit = {
-                            GameConfigManager.setFpsLimit(context, "global", cap)
-                            update(cfg.copy(fpsLimit = cap), if (cap > 0) "FPS Lock -> $cap FPS" else "FPS Lock -> Auto")
-                        }
-                        if (cfg.fpsLimit == cap) {
-                            Button(onClick = onPick) { Text(label) }
-                        } else {
-                            OutlinedButton(onClick = onPick) { Text(label) }
-                        }
+                Text(
+                    "GPU.vblank_frequency • Controls shadPS4 vblank frequency (Active: $activeVblank)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = vblankInput,
+                        onValueChange = { raw -> vblankInput = raw.filter { it.isDigit() }.take(3) },
+                        singleLine = true,
+                        placeholder = { Text("60") },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { applyVblank() }
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = applyVblank) {
+                        Text("APPLY")
                     }
                 }
 
@@ -335,16 +370,6 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
 
-                Text("VBlank Divider: ${cfg.vblankDivider}x", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 2, 4).forEach { div ->
-                        if (cfg.vblankDivider == div) {
-                            Button(onClick = { update(cfg.copy(vblankDivider = div), "VBlank -> ${div}x") }) { Text("${div}x") }
-                        } else {
-                            OutlinedButton(onClick = { update(cfg.copy(vblankDivider = div), "VBlank -> ${div}x") }) { Text("${div}x") }
-                        }
-                    }
-                }
             }
         }
 

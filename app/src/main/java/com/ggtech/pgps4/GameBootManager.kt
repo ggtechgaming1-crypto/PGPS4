@@ -334,15 +334,11 @@ object GameBootManager {
             resetFpsTracker()
             val thermalProfile = GameConfigManager.getThermalProfile(ctx)
             val wantAnyLog = mainSystemLogEnabled || gpuDriverLogEnabled
-            val fpsLock = GameConfigManager.getEffectiveFpsLimit(ctx, safeId)
+            val vblankFreq = GameConfigManager.getEffectiveVblankFrequency(ctx, safeId)
             val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
-            val targetHz = if (fgMode != "off" && fpsLock == 0 && thermalProfile != "turbo") {
-                60
-            } else {
-                GameConfigManager.frameGenTargetHz(fpsLock, fgMode)
-            }
+            val targetHz = GameConfigManager.frameGenTargetHz(vblankFreq, fgMode)
             val refreshMilliHz = targetHz * 1000
-            val effectivePacerFps = if (fgMode != "off") 0 else fpsLock
+            val effectivePacerFps = 0
             val drvMode = RuntimeEngine.getDriverMode(ctx)
             val wsiPresentMode = when (thermalProfile) {
                 "cool" -> "fifo"
@@ -391,7 +387,7 @@ object GameBootManager {
                 envList.add("BACHATA_LSFG_MODE=2x")
                 appendBridgeLog("[PGPS4-FG] Engine=$zfgEngine | Mode=2x | Target=${targetHz}Hz | Thermal=$thermalProfile | WSI=$wsiPresentMode")
             } else {
-                appendBridgeLog("[PGPS4-FG] FrameGen=OFF | Lock=${if (fpsLock > 0) "${fpsLock}fps" else "Auto"} | Thermal=$thermalProfile | WSI=$wsiPresentMode")
+                appendBridgeLog("[PGPS4-FG] FrameGen=OFF | VBlank=${vblankFreq}Hz | Thermal=$thermalProfile | WSI=$wsiPresentMode")
             }
 
             // If Turnip mode selected and Bionic Turnip zip exists, extract and configure BACHATA_VULKAN_*
