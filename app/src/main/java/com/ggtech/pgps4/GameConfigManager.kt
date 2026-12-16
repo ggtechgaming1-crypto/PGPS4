@@ -182,53 +182,32 @@ object GameConfigManager {
 
     fun setVblankFrequency(context: Context, titleId: String = "global", freq: Int): Int {
         val clean = freq.coerceIn(10, 240)
-        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        p.edit()
-            .putInt("global_vblankFreq", clean)
-            .putInt("global_fpsLimit", 0)
-            .apply()
-        listOf(
-            File(context.filesDir, "runtime"),
-            File(context.filesDir, "bachata_runtime")
-        ).forEach { root ->
-            try { applyVblankToTomls(root, clean) } catch (_: Throwable) {}
-        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("global_vblankFreq", clean).putInt("global_fpsLimit", 0).apply()
+        listOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
+            .forEach { r -> try { applyVblankToTomls(r, clean) } catch (_: Throwable) {} }
         return clean
     }
 
-    private fun collectConfigTomls(root: File): List<File> {
+    private fun collectConfigTomls(root: File, seed: Boolean = false): List<File> {
         val found = linkedSetOf<File>()
-        if (root.exists()) {
-            try {
-                root.walkTopDown().maxDepth(4).forEach { f ->
-                    if (f.isFile && f.name.equals("config.toml", ignoreCase = true)) {
-                        found.add(f)
-                    }
-                }
-            } catch (_: Throwable) {}
+        if (root.exists()) try {
+            root.walkTopDown().maxDepth(5).forEach { if (it.isFile && it.name.equals("config.toml", true)) found.add(it) }
+        } catch (_: Throwable) {}
+        if (found.isEmpty() && seed) listOf(File(root, "user/config.toml"), File(root, "config.toml")).forEach { f ->
+            try { f.parentFile?.mkdirs(); if (!f.exists()) f.writeText("[GPU]\nvblankFrequency = 60\nvblank_frequency = 60\n"); found.add(f) } catch (_: Throwable) {}
         }
-        listOf(
-            File(root, "config.toml"),
-            File(root, "user/config.toml"),
-            File(root, "config/config.toml"),
-            File(root, "shadPS4/config.toml"),
-            File(root, "shadps4/config.toml"),
-            File(root, ".config/shadPS4/config.toml"),
-            File(root, ".local/share/shadPS4/config.toml")
-        ).forEach { if (it.exists()) found.add(it) }
         return found.toList()
     }
 
     private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
-        for (file in collectConfigTomls(runtimeRoot)) {
-            try {
-                var txt = file.readText()
-                txt = replaceToml(txt, "vblankDivider", "1")
-                txt = upsertTomlInSection(txt, "GPU", "vblankFrequency", freq.toString())
-                txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", freq.toString())
-                file.writeText(txt)
-            } catch (_: Throwable) {}
-        }
+        for (f in collectConfigTomls(runtimeRoot, true)) try {
+            var t = f.readText()
+            t = replaceToml(t, "vblankDivider", "1")
+            t = upsertTomlInSection(t, "GPU", "vblankFrequency", freq.toString())
+            t = upsertTomlInSection(t, "GPU", "vblank_frequency", freq.toString())
+            f.writeText(t)
+        } catch (_: Throwable) {}
     }
 
     fun frameGenTargetHz(vblankFreq: Int, fgMode: String): Int {
@@ -297,7 +276,7 @@ object GameConfigManager {
         val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
             ?: RuntimeEngine.getSavedResolution(context)
 
-        val targets = collectConfigTomls(runtimeRoot)
+        val targets = collectConfigTomls(runtimeRoot, true)
         for (file in targets) {
             try {
                 if (!file.exists()) continue
