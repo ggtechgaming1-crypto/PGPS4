@@ -1,5 +1,7 @@
 package com.ggtech.pgps4
 
+import org.json.JSONObject
+
 import android.content.Context
 import java.io.BufferedInputStream
 import java.io.File
@@ -184,24 +186,60 @@ object GameConfigManager {
         val clean = freq.coerceIn(10, 240)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putInt("global_vblankFreq", clean).putInt("global_fpsLimit", 0).apply()
+        applyVblankToConfigJsons(context, null, clean)
         listOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
             .forEach { r -> try { applyVblankToTomls(r, clean) } catch (_: Throwable) {} }
         return clean
     }
 
+    private fun cleanBrokenStubTomls(root: File) {
+        if (!root.exists()) return
+        try {
+            root.walkTopDown().maxDepth(5).forEach { f ->
+                if (f.isFile && f.name.equals("config.toml", true) && f.readLines().size < 25) {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyVblankToConfigJsons(context: Context, extraRoot: File?, freq: Int) {
+        val roots = linkedSetOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
+        if (extraRoot != null) roots.add(extraRoot)
+        val targets = linkedSetOf<File>()
+        for (r in roots) {
+            cleanBrokenStubTomls(r)
+            targets.add(File(r, ".local/share/shadPS4/config.json"))
+            if (r.exists()) try {
+                r.walkTopDown().maxDepth(5).forEach { f ->
+                    if (f.isFile && f.name == "config.json") targets.add(f)
+                }
+            } catch (_: Throwable) {}
+        }
+        for (f in targets) try {
+            f.parentFile?.mkdirs()
+            val raw = if (f.exists()) f.readText().trim() else ""
+            val rootObj = if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
+            val gpu = rootObj.optJSONObject("GPU") ?: JSONObject()
+            gpu.put("vblank_frequency", freq)
+            rootObj.put("GPU", gpu)
+            f.writeText(rootObj.toString(2))
+        } catch (_: Throwable) {}
+    }
+
     private fun collectConfigTomls(root: File, seed: Boolean = false): List<File> {
+        cleanBrokenStubTomls(root)
         val found = linkedSetOf<File>()
         if (root.exists()) try {
-            root.walkTopDown().maxDepth(5).forEach { if (it.isFile && it.name.equals("config.toml", true)) found.add(it) }
+            root.walkTopDown().maxDepth(5).forEach {
+                if (it.isFile && it.name.equals("config.toml", true) && it.readLines().size >= 25) found.add(it)
+            }
         } catch (_: Throwable) {}
-        if (found.isEmpty() && seed) listOf(File(root, "user/config.toml"), File(root, "config.toml")).forEach { f ->
-            try { f.parentFile?.mkdirs(); if (!f.exists()) f.writeText("[GPU]\nvblankFrequency = 60\nvblank_frequency = 60\n"); found.add(f) } catch (_: Throwable) {}
-        }
         return found.toList()
     }
 
     private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
-        for (f in collectConfigTomls(runtimeRoot, true)) try {
+        for (f in collectConfigTomls(runtimeRoot, false)) try {
             var t = f.readText()
             t = replaceToml(t, "vblankDivider", "1")
             t = upsertTomlInSection(t, "GPU", "vblankFrequency", freq.toString())
@@ -276,7 +314,8 @@ object GameConfigManager {
         val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
             ?: RuntimeEngine.getSavedResolution(context)
 
-        val targets = collectConfigTomls(runtimeRoot, true)
+        applyVblankToConfigJsons(context, runtimeRoot, getEffectiveVblankFrequency(context, titleId))
+        val targets = collectConfigTomls(runtimeRoot, false)
         for (file in targets) {
             try {
                 if (!file.exists()) continue
