@@ -69,15 +69,14 @@ object GameConfigManager {
         fun str(n: String, d: String) = if (p.contains("${k}_$n")) (p.getString("${k}_$n", d) ?: d) else (p.getString("global_$n", d) ?: d)
         fun bool(n: String, d: Boolean) = if (p.contains("${k}_$n")) p.getBoolean("${k}_$n", d) else p.getBoolean("global_$n", d)
         fun int(n: String, d: Int) = if (p.contains("${k}_$n")) p.getInt("${k}_$n", d) else p.getInt("global_$n", d)
-        val savedRes = RuntimeEngine.getSavedResolution(context)
-        val resLbl = str("resLabel", savedRes.label)
-        val preset = RuntimeEngine.resolutionOptions.find { it.label == resLbl } ?: savedRes
+        // One global resolution. Old title-specific dimensions are ignored.
+        val preset = RuntimeEngine.getSavedResolution(context)
         val rbLegacy = bool("readbacks", false)
         val rbMode = int("readbacksMode", if (rbLegacy) 1 else 0).coerceIn(0, 2)
-        val intW = int("internalScreenWidth", preset.width).coerceIn(320, 3840)
-        val intH = int("internalScreenHeight", preset.height).coerceIn(180, 2160)
-        val winW = int("windowWidth", intW).coerceIn(320, 3840)
-        val winH = int("windowHeight", intH).coerceIn(180, 2160)
+        val intW = preset.width
+        val intH = preset.height
+        val winW = p.getInt("global_windowWidth", intW).coerceIn(320, 3840)
+        val winH = p.getInt("global_windowHeight", intH).coerceIn(180, 2160)
         return GameConfig(
             runtimeMode = "BIONIC",
             audioBackend = str("audioBackend", "SDL"),
@@ -87,8 +86,8 @@ object GameConfigManager {
             nullGpu = bool("nullGpu", false),
             logType = str("logType", "async"),
             vblankDivider = 1,
-            resLabel = resLbl,
-            fpsLimit = 0,
+            resLabel = preset.label,
+            fpsLimit = globalFpsTarget(context),
             presentMode = str("presentMode", "Auto"),
             displayMode = str("displayMode", "Fit"),
             pipelineCache = bool("pipelineCache", true),
@@ -117,7 +116,7 @@ object GameConfigManager {
         )
     }
 
-    fun saveConfig(context: Context, titleId: String, cfg: GameConfig) {
+    fun saveConfig(context: Context, titleId: String, cfg: GameConfig, saveDisplay: Boolean = false) {
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
         val intW = cfg.internalScreenWidth.coerceIn(320, 3840)
@@ -136,7 +135,15 @@ object GameConfigManager {
             .putBoolean("${k}_readbackLinearImages", cfg.readbackLinearImages)
             .putBoolean("${k}_nullGpu", cfg.nullGpu)
             .putString("${k}_logType", cfg.logType)
-            .putString("${k}_resLabel", cleanLabel)
+            .apply {
+                if (saveDisplay && k == "global") {
+                    putString("global_resLabel", cleanLabel)
+                    putInt("global_internalScreenWidth", intW)
+                    putInt("global_internalScreenHeight", intH)
+                    putInt("global_windowWidth", winW)
+                    putInt("global_windowHeight", winH)
+                }
+            }
             .putString("${k}_presentMode", cfg.presentMode)
             .putString("${k}_displayMode", cfg.displayMode)
             .putBoolean("${k}_pipelineCache", cfg.pipelineCache)
@@ -151,17 +158,12 @@ object GameConfigManager {
             .putBoolean("${k}_fexMultiblock", cfg.fexMultiblock)
             .putBoolean("${k}_fexX87Reduced", cfg.fexX87Reduced)
             .putInt("${k}_fexMaxInst", cfg.fexMaxInst)
-            .putInt("${k}_internalScreenWidth", intW)
-            .putInt("${k}_internalScreenHeight", intH)
-            .putInt("${k}_windowWidth", winW)
-            .putInt("${k}_windowHeight", winH)
             .putBoolean("${k}_fullScreen", cfg.fullScreen)
             .putString("${k}_fullScreenMode", cfg.fullScreenMode)
             .putBoolean("${k}_hdrAllowed", cfg.hdrAllowed)
             .putBoolean("${k}_dumpShaders", cfg.dumpShaders)
             .putBoolean("${k}_patchShaders", cfg.patchShaders)
             .apply()
-        if (matched != null) RuntimeEngine.saveResolution(context, matched)
         syncAllConfigJsons(context, null, k)
     }
 
@@ -235,14 +237,11 @@ object GameConfigManager {
         syncAllConfigJsons(context, null, "global")
     }
 
-    fun getEffectiveFpsLimit(context: Context, titleId: String): Int {
-        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val k = if (titleId.isBlank()) "global" else titleId
-        val perGame = p.getInt("${k}_fpsLimit", -1)
-        return if (perGame >= 0) perGame else p.getInt("global_fpsLimit", 0)
-    }
+    fun globalFpsTarget(context: Context): Int =
+        if (getThermalProfile(context) == "cool") 30 else 0
 
     fun getEffectiveFrameGenMode(context: Context, titleId: String): String {
+        if (getThermalProfile(context) == "cool") return "off"
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
         val raw = p.getString("${k}_zfgMode", null) ?: p.getString("global_zfgMode", "off") ?: "off"
@@ -297,8 +296,6 @@ object GameConfigManager {
 
     fun syncAllConfigJsons(context: Context, extraRoot: File?, titleId: String = "global") {
         val cfg = loadConfig(context, titleId)
-        val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
-            ?: RuntimeEngine.getSavedResolution(context)
         val freq = getEffectiveVblankFrequency(context, titleId)
         val thermal = getThermalProfile(context)
         val present = resolvePresentMode(cfg.presentMode, thermal, freq)
@@ -376,7 +373,9 @@ object GameConfigManager {
             rootObj.put("Log", log)
 
             f.writeText(rootObj.toString(2))
-        } catch (_: Throwable) {}
+        } catch (e: Exception) {
+            android.util.Log.w("PGPS4-Config", "Cannot update $f", e)
+        }
     }
 
     private fun collectConfigTomls(root: File, seed: Boolean = false): List<File> {
@@ -407,17 +406,6 @@ object GameConfigManager {
         } else {
             (base * 2).coerceIn(60, 120)
         }
-    }
-
-    fun setFpsLimit(context: Context, titleId: String, limit: Int) {
-        val clean = when (limit) { 30, 60, 120 -> limit; else -> 0 }
-        val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val k = if (titleId.isBlank()) "global" else titleId
-        p.edit()
-            .putInt("${k}_fpsLimit", clean)
-            .putInt("global_fpsLimit", clean)
-            .apply()
-        syncAllConfigJsons(context, null, "global")
     }
 
     fun applyAutoConfig(context: Context, titleId: String): GameConfig {
@@ -457,15 +445,17 @@ object GameConfigManager {
                 box64Forward = 128
             )
         }
-        saveConfig(context, titleId, preset)
-        return preset
+        val current = loadConfig(context, titleId)
+        val merged = preset.copy(resLabel = current.resLabel,
+            internalScreenWidth = current.internalScreenWidth, internalScreenHeight = current.internalScreenHeight,
+            windowWidth = current.windowWidth, windowHeight = current.windowHeight)
+        saveConfig(context, titleId, merged)
+        return merged
     }
 
     fun applyConfigToShadPs4(context: Context, runtimeRoot: File, titleId: String) {
         XmlPatchManager.syncToRuntime(context, runtimeRoot)
         val cfg = loadConfig(context, titleId)
-        val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
-            ?: RuntimeEngine.getSavedResolution(context)
 
         syncAllConfigJsons(context, runtimeRoot, titleId)
         val targets = collectConfigTomls(runtimeRoot, false)
@@ -473,8 +463,8 @@ object GameConfigManager {
             try {
                 if (!file.exists()) continue
                 var txt = file.readText()
-                txt = replaceToml(txt, "screenWidth", res.width.toString())
-                txt = replaceToml(txt, "screenHeight", res.height.toString())
+                txt = replaceToml(txt, "screenWidth", cfg.internalScreenWidth.toString())
+                txt = replaceToml(txt, "screenHeight", cfg.internalScreenHeight.toString())
                 val targetVblankFreq = getEffectiveVblankFrequency(context, titleId)
                 txt = replaceToml(txt, "vblankDivider", "1")
                 txt = upsertTomlInSection(txt, "GPU", "vblankFrequency", targetVblankFreq.toString())

@@ -51,14 +51,14 @@ object RuntimeEngine {
     )
 
     fun getSavedResolution(context: Context): ResolutionOption {
-        val saved = context.getSharedPreferences("ggps4_prefs", Context.MODE_PRIVATE)
-            .getString("res_label", "720p") ?: "720p"
-        return resolutionOptions.find { it.label == saved } ?: resolutionOptions[3]
-    }
-
-    fun saveResolution(context: Context, option: ResolutionOption) {
-        context.getSharedPreferences("ggps4_prefs", Context.MODE_PRIVATE)
-            .edit().putString("res_label", option.label).apply()
+        val p = context.getSharedPreferences("ggps4_game_configs", Context.MODE_PRIVATE)
+        val legacy = context.getSharedPreferences("ggps4_prefs", Context.MODE_PRIVATE)
+        val label = p.getString("global_resLabel", null) ?: legacy.getString("res_label", "540p")
+        val base = resolutionOptions.firstOrNull { it.label == label } ?: resolutionOptions.first { it.label == "540p" }
+        val w = p.getInt("global_internalScreenWidth", base.width).coerceIn(320, 3840)
+        val h = p.getInt("global_internalScreenHeight", base.height).coerceIn(180, 2160)
+        return resolutionOptions.firstOrNull { it.width == w && it.height == h }
+            ?: ResolutionOption("${w}x$h", w, h)
     }
 
     private fun applyResolutionToShadPs4Config(runtimeRoot: File, width: Int, height: Int) {
@@ -835,7 +835,8 @@ CopyGPUCmdBuffers = false
         ensurePs4UserDirectories(runtimeRoot)
         applyResolutionToShadPs4Config(runtimeRoot, res.width, res.height)
         onLog("[GGPS4] Target Resolution: ${res.label} (${res.width}x${res.height})")
-        val x11Server = EmbeddedX11Server(res.width, res.height, onLog)
+        val output = GameConfigManager.loadConfig(context, "global")
+        val x11Server = EmbeddedX11Server(output.windowWidth, output.windowHeight, onLog)
         val x11Display = x11Server.start()
         embeddedX11 = x11Server
         val socketFile = File(context.filesDir, "vortek.sock")
@@ -843,8 +844,8 @@ CopyGPUCmdBuffers = false
             socketFile = socketFile,
             nativeLibDir = nativeLibDir.absolutePath,
             turnipDriverPath = turnipDriver?.absolutePath,
-            surfaceWidth = res.width,
-            surfaceHeight = res.height,
+            surfaceWidth = output.windowWidth,
+            surfaceHeight = output.windowHeight,
             maxDeviceMemoryMb = getVortekMemoryMb(context),
             onLog = onLog,
             onFrameReady = onFrameReady
