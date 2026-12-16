@@ -187,27 +187,44 @@ object GameConfigManager {
             .putInt("global_vblankFreq", clean)
             .putInt("global_fpsLimit", 0)
             .apply()
-        try {
-            applyVblankToTomls(File(context.filesDir, "runtime"), clean)
-        } catch (_: Throwable) {}
+        listOf(
+            File(context.filesDir, "runtime"),
+            File(context.filesDir, "bachata_runtime")
+        ).forEach { root ->
+            try { applyVblankToTomls(root, clean) } catch (_: Throwable) {}
+        }
         return clean
     }
 
-    private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
-        val targets = listOf(
-            File(runtimeRoot, "config.toml"),
-            File(runtimeRoot, "config/config.toml"),
-            File(runtimeRoot, "shadPS4/config.toml"),
-            File(runtimeRoot, ".config/shadPS4/config.toml"),
-            File(runtimeRoot, ".local/share/shadPS4/config.toml"),
-            File(runtimeRoot, "user/config.toml")
-        )
-        for (file in targets) {
+    private fun collectConfigTomls(root: File): List<File> {
+        val found = linkedSetOf<File>()
+        if (root.exists()) {
             try {
-                if (!file.exists()) continue
+                root.walkTopDown().maxDepth(4).forEach { f ->
+                    if (f.isFile && f.name.equals("config.toml", ignoreCase = true)) {
+                        found.add(f)
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+        listOf(
+            File(root, "config.toml"),
+            File(root, "user/config.toml"),
+            File(root, "config/config.toml"),
+            File(root, "shadPS4/config.toml"),
+            File(root, "shadps4/config.toml"),
+            File(root, ".config/shadPS4/config.toml"),
+            File(root, ".local/share/shadPS4/config.toml")
+        ).forEach { if (it.exists()) found.add(it) }
+        return found.toList()
+    }
+
+    private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
+        for (file in collectConfigTomls(runtimeRoot)) {
+            try {
                 var txt = file.readText()
                 txt = replaceToml(txt, "vblankDivider", "1")
-                txt = replaceToml(txt, "vblankFrequency", freq.toString())
+                txt = upsertTomlInSection(txt, "GPU", "vblankFrequency", freq.toString())
                 txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", freq.toString())
                 file.writeText(txt)
             } catch (_: Throwable) {}
@@ -280,28 +297,16 @@ object GameConfigManager {
         val res = RuntimeEngine.resolutionOptions.find { it.label == cfg.resLabel }
             ?: RuntimeEngine.getSavedResolution(context)
 
-        val targets = listOf(
-            File(runtimeRoot, "config.toml"),
-            File(runtimeRoot, "config/config.toml"),
-            File(runtimeRoot, "shadPS4/config.toml"),
-            File(runtimeRoot, ".config/shadPS4/config.toml"),
-            File(runtimeRoot, ".local/share/shadPS4/config.toml"),
-            File(runtimeRoot, "user/config.toml")
-        )
+        val targets = collectConfigTomls(runtimeRoot)
         for (file in targets) {
             try {
                 if (!file.exists()) continue
-                val lines = file.readLines()
-                if (lines.size < 25) {
-                    file.delete()
-                    continue
-                }
                 var txt = file.readText()
                 txt = replaceToml(txt, "screenWidth", res.width.toString())
                 txt = replaceToml(txt, "screenHeight", res.height.toString())
                 val targetVblankFreq = getEffectiveVblankFrequency(context, titleId)
                 txt = replaceToml(txt, "vblankDivider", "1")
-                txt = replaceToml(txt, "vblankFrequency", targetVblankFreq.toString())
+                txt = upsertTomlInSection(txt, "GPU", "vblankFrequency", targetVblankFreq.toString())
                 txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", targetVblankFreq.toString())
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
