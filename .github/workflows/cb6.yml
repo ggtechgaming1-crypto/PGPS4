@@ -14,6 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -24,6 +25,8 @@ jobs:
           gradle-version: '8.10.2'
       - name: Prepare separate CB6 app
         run: python3 cb6/prepare.py
+      - name: Check Java loader with JDK 17
+        run: javac -d "$RUNNER_TEMP/linkcheck" cb6/Cb6Linker.java
       - name: Prepare Android X11 and Vortek bridge
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,16 +39,23 @@ jobs:
         with:
           path: ${{ runner.temp }}/cb6
           key: cb6-arm64-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh', 'cb6/core.patch', 'cb6/test_*') }}
+      - name: Try the previous verified CB6 runtime
+        id: previous
+        if: steps.core.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash cb6/reuse.sh || echo "::warning::Previous runtime unavailable. Building from source."
       - name: Restore compiler objects
         uses: actions/cache/restore@v4
         id: objects
-        if: steps.core.outputs.cache-hit != 'true'
+        if: steps.core.outputs.cache-hit != 'true' && steps.previous.outputs.reused != 'true'
         with:
           path: ${{ runner.temp }}/cb6-objects
           key: cb6-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh') }}-${{ hashFiles('cb6/core.patch') }}
           restore-keys: cb6-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh') }}-
       - name: Test the GNM marker and build the ARM64 core with FEX
-        if: steps.core.outputs.cache-hit != 'true'
+        if: steps.core.outputs.cache-hit != 'true' && steps.previous.outputs.reused != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/cb6" "$RUNNER_TEMP/cb6-objects"
           docker run --rm -v "$RUNNER_TEMP/cb6-objects:/ccache" -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=1G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends ccache && bash /cb6/core-build.sh && ccache -s'
@@ -77,12 +87,12 @@ jobs:
           cp -r "$out/LICENSES" "$dst/"
           cp "$out/libbachata_host_loader.so" app/src/main/jniLibs/arm64-v8a/
           gradle :app:assembleDebug --build-cache --no-daemon --max-workers=3
-          cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6.apk
-          python3 cb6/verify.py PGPS4-CB6.apk
-          sha256sum PGPS4-CB6.apk
+          cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6J.apk
+          python3 cb6/verify.py PGPS4-CB6J.apk
+          sha256sum PGPS4-CB6J.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PGPS4-CB6-test
-          path: PGPS4-CB6.apk
+          name: PGPS4-CB6J-test
+          path: PGPS4-CB6J.apk
           compression-level: 0
           if-no-files-found: error

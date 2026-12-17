@@ -23,11 +23,8 @@ unset GH_TOKEN
 apk=$(find "$work/bridge" -name '*.apk' -print -quit)
 test -s "$apk"
 sha256sum "$apk"
-for lib in libbachata_xserver.so libadrenotools.so libvortekrenderer.so; do
-  unzip -jo "$apk" "lib/arm64-v8a/$lib" -d "$out"
-done
 unzip -Z1 "$apk" > "$work/files"
-for lib in libwinlator.so libc++_shared.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+for lib in libc++_shared.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
   if grep -Fxq "lib/arm64-v8a/$lib" "$work/files"; then
     unzip -jo "$apk" "lib/arm64-v8a/$lib" -d "$out"
   fi
@@ -36,7 +33,10 @@ ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail 
 if ! test -s "$out/libc++_shared.so"; then
     cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$out/"
 fi
-if ! test -s "$out/libwinlator.so"; then
+# Android handles DT_NEEDED. Do not force a stand-in Winlator library into every APK.
+rc=0
+python3 cb6/bridge_deps.py "$apk" "$out" --allow-winlator-build || rc=$?
+if [[ $rc == 42 ]]; then
     git init -q "$work/x"
     git -C "$work/x" fetch --depth=1 https://github.com/JICA98/bachata-xserver.git 80e65f396e20efe819e499be225b94c445bfda34
     git -C "$work/x" checkout --detach FETCH_HEAD
@@ -51,7 +51,7 @@ if ! test -s "$out/libwinlator.so"; then
        done
        echo '#define MEMFREE(p) do { if (p) { free(p); (p) = NULL; } } while (0)'
        echo '#define CLOSEFD(fd) do { if ((fd) >= 0) { close(fd); (fd) = -1; } } while (0)'
-       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6"'
+       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6j"'
        echo '#define APP_FILES_DIR APP_ROOT_DIR "/files"'
        echo '#define APP_CACHE_DIR APP_ROOT_DIR "/cache"'
        echo '#define LIBVULKAN_PATH "/system/lib64/libvulkan.so"'
@@ -62,6 +62,9 @@ if ! test -s "$out/libwinlator.so"; then
     cmake -S "$src" -B "$work/native" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-31
     cmake --build "$work/native"
     cp "$work/native/libwinlator.so" "$out/"
+    python3 cb6/bridge_deps.py "$apk" "$out"
+elif [[ $rc != 0 ]]; then
+    exit "$rc"
 fi
 for lib in "$out"/*.so; do
   readelf -h "$lib" | grep 'AArch64'

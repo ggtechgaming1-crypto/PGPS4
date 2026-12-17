@@ -38,6 +38,7 @@ internal object Cb6Runtime {
         var seen = "-"
         var waitLine = "-"
         var issue = "-"
+        var link = "not checked"
         var pm4 = 0
         var frames = 0
         var lastFrame = 0L
@@ -46,10 +47,10 @@ internal object Cb6Runtime {
             val ms = SystemClock.elapsedRealtime() - start
             if (!force && ms - lastSave < 2000L) return
             lastSave = ms
-            val msg = "PGPS4 CB6 / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
+            val msg = "PGPS4 CB6J / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
                 "Stage=$stage / ms=$ms / Vortek frames=$frames lastFrameMs=$lastFrame / type0 lines=$pm4\n" +
                 "$settings\n$core\n$emit\n$seen\nLast gfx=$waitLine\nLast compute=$lastComputeWait\n" +
-                "Detail=$issue / End=$stopReason"
+                "JNI=$link\nDetail=$issue / End=$stopReason"
             prefs.edit().putString("report", msg).apply()
         }
         @Synchronized fun frame() {
@@ -60,6 +61,7 @@ internal object Cb6Runtime {
         @Synchronized fun event(line: String) {
             var important = true
             when {
+                line.startsWith("CB6_LINK ") -> link = line.removePrefix("CB6_LINK ").take(700)
                 line.startsWith("CB6_END ") -> stopReason = line.removePrefix("CB6_END ").take(80)
                 line.startsWith("CB6_CONFIG ") -> settings = line.take(140)
                 line.startsWith("CB6_ASC ") -> {
@@ -149,7 +151,13 @@ internal object Cb6Runtime {
                 onLog(line)
             }
         }
+        var operation = "JNI startup"
         try {
+            log("CB6_STAGE Checking Vortek and X11")
+            val error = Cb6Linker.check()
+            log("CB6_LINK " + error.ifEmpty { "Vortek + X11 loaded" })
+            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6 report" }
+            operation = "Driver selection"
             val driver = GameConfigManager.getActiveTurnipFile(ctx)
             check(RuntimeEngine.getDriverMode(ctx) == "turnip" && driver != null) {
                 "CB6 needs your Turnip ZIP. Import and select it in Graphics."
@@ -180,7 +188,7 @@ internal object Cb6Runtime {
             val audio = File(home, "audio.sock")
             val proc = synchronized(this) {
                 check(active === s) { "CB6 launch cancelled" }
-                check(VortekRendererComponent.libsLoaded) { "Vortek JNI unavailable" }
+                operation = "X11 startup"
                 val x = EmbeddedX11Server(w,h,log)
                 s.x = x
                 val display = x.start()
@@ -193,7 +201,10 @@ internal object Cb6Runtime {
                     } else bitmap.recycle()
                 }
                 s.renderer = renderer
+                operation = "Vortek initVulkanWrapper"
+                log("CB6_STAGE Initializing Vortek")
                 renderer.start()
+                operation = "Audio and input"
                 val sound = BachataAudioServer(audio)
                 s.audio = sound
                 sound.start(log)
@@ -227,6 +238,7 @@ internal object Cb6Runtime {
                     put("VK_DRIVER_FILES",icd.absolutePath)
                 }
                 log("CB6_STAGE Launching ${w}x$h Turnip")
+                operation = "Core startup"
                 pb.start().also { s.proc = it }
             }
             Thread({
@@ -246,6 +258,7 @@ internal object Cb6Runtime {
         } catch (t: Throwable) {
             synchronized(this) {
                 if (active === s) {
+                    if (t is LinkageError) log("CB6_LINK " + Cb6Linker.describe(operation, t))
                     val reason = if (t is IllegalStateException) t.message else t.javaClass.simpleName
                     log("CB6_STAGE Startup failed $reason")
                     active = null
