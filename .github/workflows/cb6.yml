@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 8
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,13 +58,14 @@ jobs:
         if: steps.core.outputs.cache-hit != 'true' && steps.previous.outputs.reused != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/cb6" "$RUNNER_TEMP/cb6-objects"
-          docker run --rm -v "$RUNNER_TEMP/cb6-objects:/ccache" -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=1G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends ccache && bash /cb6/core-build.sh && ccache -s'
+          # FEX already prefixes Clang with ccache. Never add a second global launcher.
+          docker run --rm -v "$RUNNER_TEMP/cb6-objects:/ccache" -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=1G -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends ccache && bash /cb6/core-build.sh && ccache -s'
       - name: Save compiler objects
         uses: actions/cache/save@v4
-        if: always() && !cancelled() && steps.objects.outcome == 'success' && steps.objects.outputs.cache-hit != 'true'
+        if: success() && steps.objects.outcome == 'success' && steps.objects.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/cb6-objects
-          key: ${{ steps.objects.outputs.cache-primary-key }}
+          key: cb6-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh') }}-${{ hashFiles('cb6/core.patch') }}
       - name: Verify runtime archive
         run: |
           cd "$RUNNER_TEMP/cb6"
