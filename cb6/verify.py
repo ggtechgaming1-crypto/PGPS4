@@ -1,4 +1,5 @@
 from bridge_deps import resolve
+from link_group import audit, GROUP
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from zipfile import ZipFile
@@ -11,7 +12,8 @@ with ZipFile(sys.argv[1]) as apk:
     if any(x.endswith('/libbachata_native_runtime.so') for x in apk.namelist()):
         raise ValueError('Unexpected Bionic core')
     with TemporaryDirectory() as temp:
-        resolve(apk,Path(temp))
+        resolve(apk,Path(temp),roots=(GROUP,))
+        audit(Path(temp),"final APK")
     data=apk.read('assets/cb6/runtime.zip')
     if sha256(data).hexdigest()!=apk.read('assets/cb6/version.txt').decode().strip():
         raise ValueError("Runtime hash mismatch")

@@ -23,11 +23,11 @@ jobs:
         with:
           cache-read-only: false
           gradle-version: '8.10.2'
-      - name: Prepare separate CB6 app
+      - name: Prepare separate CB6K app
         run: python3 cb6/prepare.py
       - name: Check Java loader with JDK 17
         run: javac -d "$RUNNER_TEMP/linkcheck" cb6/Cb6Linker.java
-      - name: Prepare Android X11 and Vortek bridge
+      - name: Check Vortek ARM64 helper symbols and link group
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash cb6/android.sh
@@ -78,7 +78,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/cb6
           key: cb6-arm64-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh', 'cb6/core.patch', 'cb6/test_*') }}
-      - name: Assemble PGPS4 CB6
+      - name: Assemble PGPS4 CB6K
         run: |
           set -eu
           out="$RUNNER_TEMP/cb6"
@@ -88,12 +88,20 @@ jobs:
           cp -r "$out/LICENSES" "$dst/"
           cp "$out/libbachata_host_loader.so" app/src/main/jniLibs/arm64-v8a/
           gradle :app:assembleDebug --build-cache --no-daemon --max-workers=3
-          cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6J.apk
-          python3 cb6/verify.py PGPS4-CB6J.apk
-          sha256sum PGPS4-CB6J.apk
+          cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6K.apk
+          python3 cb6/verify.py PGPS4-CB6K.apk
+          sha256sum PGPS4-CB6K.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PGPS4-CB6J-test
-          path: PGPS4-CB6J.apk
+          name: PGPS4-CB6K-test
+          path: PGPS4-CB6K.apk
           compression-level: 0
           if-no-files-found: error
+
+      - name: Save native symbol report
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CB6K-link-check
+          path: ${{ runner.temp }}/CB6K-link.txt
+          if-no-files-found: ignore

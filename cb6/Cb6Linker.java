@@ -1,14 +1,14 @@
 package com.ggtech.pgps4;
 
 /**
- * Only load actual Java entry points. Android's linker resolves their
- * DT_NEEDED dependencies, without running JNI_OnLoad on optional helpers.
+ * Load one group for symbol resolution before registering both Java entry points.
+ * Loading unrelated JNI libraries one at a time does not establish a dependency.
  */
 public final class Cb6Linker {
     private Cb6Linker() {}
 
     private static volatile boolean ready;
-    private static final String[] ENTRIES = {"vortekrenderer", "bachata_xserver"};
+    private static final String[] ENTRIES = {"cb6k_group", "vortekrenderer", "bachata_xserver"};
 
     // Return an empty string on success. Do not memoize a failed attempt.
     public static synchronized String check() {

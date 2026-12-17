@@ -31,10 +31,10 @@ def dynamic(path):
     print(f"CB6J {path.name} SONAME={soname[1] if soname else '-'} needs={','.join(needs) or '-'}",flush=True)
     return needs
 
-def resolve(archive, folder, *, allow_stub=False):
+def resolve(archive, folder, *, allow_stub=False, roots=ROOTS):
     system = system_libs()
     seen = set()
-    pending = [(lib, 'bridge') for lib in ROOTS]
+    pending = [(lib, 'bridge') for lib in roots]
     entries = archive.namelist()
     missing = []
     while pending:
@@ -61,6 +61,8 @@ def resolve(archive, folder, *, allow_stub=False):
         if allow_stub and all(name == "libwinlator.so" for _,name in missing):
             return False
         raise ValueError("Unresolved JNI dependencies: "+", ".join(f"{dep} needs {lib}" for dep,lib in missing))
+    if ROOTS[0] not in seen:
+        return True
     renderer = folder / ROOTS[0]
     symbols = subprocess.check_output(["readelf","-W","--dyn-syms",str(renderer)],text=True)
     prefix = "Java_com_winlator_xenvironment_components_VortekRendererComponent_"

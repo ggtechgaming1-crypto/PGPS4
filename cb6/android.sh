@@ -23,6 +23,7 @@ unset GH_TOKEN
 apk=$(find "$work/bridge" -name '*.apk' -print -quit)
 test -s "$apk"
 sha256sum "$apk"
+printf 'CB6K Android bridge from %s run %s\n' "$repo" "$id" > "$RUNNER_TEMP/CB6K-link.txt"
 unzip -Z1 "$apk" > "$work/files"
 for lib in libc++_shared.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
   if grep -Fxq "lib/arm64-v8a/$lib" "$work/files"; then
@@ -51,7 +52,7 @@ if [[ $rc == 42 ]]; then
        done
        echo '#define MEMFREE(p) do { if (p) { free(p); (p) = NULL; } } while (0)'
        echo '#define CLOSEFD(fd) do { if ((fd) >= 0) { close(fd); (fd) = -1; } } while (0)'
-       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6j"'
+       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6k"'
        echo '#define APP_FILES_DIR APP_ROOT_DIR "/files"'
        echo '#define APP_CACHE_DIR APP_ROOT_DIR "/cache"'
        echo '#define LIBVULKAN_PATH "/system/lib64/libvulkan.so"'
@@ -66,6 +67,35 @@ if [[ $rc == 42 ]]; then
 elif [[ $rc != 0 ]]; then
     exit "$rc"
 fi
+# Verify the actual ARM64 symbol providers before Gradle or a new core build.
+python3 cb6/link_group.py "$apk" "$out" "$work" "$ndk"
+# Retain the original PGPS4 driver choices if the same GGPS4 artifact
+# actually contains a single usable ARM64 driver in the corresponding ZIP.
+python3 - "$apk" <<'DRIVERS'
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile, BadZipFile
+import sys
+folder=Path('app/src/main/assets/drivers')
+with ZipFile(sys.argv[1]) as source:
+    for filename in ('Turnip_Gen8_V36.zip','turnip-main-27.0-f2ccbe6-bionic.zip'):
+        item='assets/drivers/'+filename
+        if source.namelist().count(item)!=1 or source.getinfo(item).file_size>96*1024*1024:
+            continue
+        try:
+            data=source.read(item)
+            with ZipFile(BytesIO(data)) as z:
+                if sum(i.file_size for i in z.infolist())>192*1024*1024: continue
+                so=[i for i in z.infolist() if i.filename.endswith('.so')]
+                if len(so)!=1 or so[0].file_size<=1024: continue
+                with z.open(so[0]) as f: h=f.read(20)
+                if h[:6]!=b'\x7fELF\x02\x01' or h[16:]!=b'\x03\x00\xb7\x00' or z.testzip(): continue
+            folder.mkdir(parents=True,exist_ok=True)
+            (folder/filename).write_bytes(data)
+            print('Bundled original ARM64 driver option',filename)
+        except (BadZipFile, RuntimeError, ValueError):
+            print('Skipped unreadable optional driver',filename)
+DRIVERS
 for lib in "$out"/*.so; do
   readelf -h "$lib" | grep 'AArch64'
 done
