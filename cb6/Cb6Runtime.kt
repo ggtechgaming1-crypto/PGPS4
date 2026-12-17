@@ -1,6 +1,8 @@
 package com.ggtech.pgps4
 
 import android.content.Context
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.graphics.Bitmap
 import android.os.SystemClock
 import com.winlator.xenvironment.components.VortekRendererComponent
@@ -26,9 +28,43 @@ internal object Cb6Runtime {
     @Volatile private var active: Session? = null
     private val installLock = Any()
 
+    // Only look up our own host at report time. The core is a separate process.
+    fun savedReport(ctx: Context): String? {
+        val snapshot = ctx.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE).all
+        val text = snapshot["report"] as? String ?: return null
+        val pid = snapshot["host_pid"] as? Int ?: return text
+        val since = snapshot["started_ms"] as? Long ?: return text
+        val last = snapshot["saved_ms"] as? Long ?: return text
+        if (pid <= 0 || since > last || pid == android.os.Process.myPid()) return text
+        val exit = runCatching {
+            ctx.getSystemService(ActivityManager::class.java)
+                ?.getHistoricalProcessExitReasons(ctx.packageName, pid, 4)
+                ?.firstOrNull {
+                    it.pid == pid && it.processName == ctx.packageName &&
+                        it.timestamp in since..(last + 10_000L) &&
+                        it.reason in listOf(ApplicationExitInfo.REASON_CRASH_NATIVE,
+                            ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_LOW_MEMORY,
+                            ApplicationExitInfo.REASON_CRASH)
+                }
+        }.getOrNull() ?: return text
+        val cause = when (exit.reason) {
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+            ApplicationExitInfo.REASON_SIGNALED -> "signal"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
+            else -> "app crash"
+        }
+        return "$text\nHost=$cause / status=${exit.status} / at=${exit.timestamp - since}ms"
+    }
+
     private class Report(ctx: Context, val title: String) {
         val prefs = ctx.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
         val start = SystemClock.elapsedRealtime()
+        val startedWall = System.currentTimeMillis()
+        val watchEarlyExit = title.equals("CUSA50160", ignoreCase = true)
+        var critical = ""
+        var needAssertionText = false
+        var disconnectMs = -1L
+        var endMs = -1L
         var stage = "Opening"
         var settings = "-"
         var stopReason = "-"
@@ -38,20 +74,28 @@ internal object Cb6Runtime {
         var seen = "-"
         var waitLine = "-"
         var issue = "-"
+        var driverTag = "-"
         var link = "not checked"
         var pm4 = 0
         var frames = 0
         var lastFrame = 0L
         var lastSave = -3000L
-        @Synchronized fun save(force: Boolean = true) {
+        @Synchronized fun save(force: Boolean = true, persistNow: Boolean = false) {
             val ms = SystemClock.elapsedRealtime() - start
             if (!force && ms - lastSave < 2000L) return
             lastSave = ms
-            val msg = "PGPS4 CB6L / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
+            val msg = "PGPS4 CB6M / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
                 "Stage=$stage / ms=$ms / Vortek frames=$frames lastFrameMs=$lastFrame / type0 lines=$pm4\n" +
                 "$settings\n$core\n$emit\n$seen\nLast gfx=$waitLine\nLast compute=$lastComputeWait\n" +
-                "JNI=$link\nDetail=$issue / End=$stopReason"
-            prefs.edit().putString("report", msg).apply()
+                "JNI=$link\nDriver=$driverTag\nDetail=$issue / End=$stopReason" +
+                (if (disconnectMs >= 0) "\nVortek EOF at ${disconnectMs}ms" else "") +
+                (if (endMs >= 0) "\nCore exit observed at ${endMs}ms" else "") +
+                (if (critical.isNotEmpty()) "\nFirst critical=$critical" else "")
+            val edit = prefs.edit().putString("report", msg)
+                .putInt("host_pid", android.os.Process.myPid())
+                .putLong("started_ms", startedWall)
+                .putLong("saved_ms", System.currentTimeMillis())
+            if (persistNow) edit.commit() else edit.apply()
         }
         @Synchronized fun frame() {
             frames++
@@ -60,9 +104,29 @@ internal object Cb6Runtime {
         }
         @Synchronized fun event(line: String) {
             var important = true
+            var persistNow = false
+            if (watchEarlyExit) {
+                val elapsed = SystemClock.elapsedRealtime() - start
+                if (line.startsWith("CB6_STAGE Vortek client closed EOFException")) disconnectMs = elapsed
+                if (line.startsWith("CB6_END Core exited ")) {
+                    endMs = elapsed
+                    persistNow = true
+                }
+                // The core writes the assertion description on a second line.
+                val continuation = needAssertionText && !line.startsWith("CB6_")
+                if ((critical.isEmpty() && ("<Critical>" in line || "Assertion Failed!" in line ||
+                        "VK_ERROR_DEVICE_LOST" in line)) || continuation) {
+                    val summary = line.take(512).replace(Regex("\\u001B\\[[0-9;]*m"), "")
+                        .replace(Regex("/(?:data|storage|sdcard|mnt)/\\S+"), "<path>").trim().take(210)
+                    if (continuation) critical += " $summary" else critical = "${elapsed}ms $summary"
+                    needAssertionText = !continuation && summary.endsWith("Assertion Failed!")
+                    persistNow = true
+                }
+            }
             when {
                 line.startsWith("CB6_LINK ") -> link = line.removePrefix("CB6_LINK ").take(700)
                 line.startsWith("CB6_END ") -> stopReason = line.removePrefix("CB6_END ").take(80)
+                line.startsWith("CB6_DRIVER ") -> driverTag = line.removePrefix("CB6_DRIVER ").take(72)
                 line.startsWith("CB6_CONFIG ") -> settings = line.take(140)
                 line.startsWith("CB6_ASC ") -> {
                     important = lastComputeWait == "-"
@@ -86,9 +150,9 @@ internal object Cb6Runtime {
                 "[PGPS4-CTRL] RX: BACHATA/1 HELLO" in line -> stage = "Control connected"
                 "[Vortek] Handshake OK" in line -> stage = "Vortek connected"
                 "CB6_STAGE " in line -> stage = line.substringAfter("CB6_STAGE ").take(95)
-                else -> return
+                else -> if (!persistNow) return
             }
-            save(important)
+            save(important || persistNow, persistNow)
         }
     }
 
@@ -137,7 +201,7 @@ internal object Cb6Runtime {
         if (active != null) BachataControlServer.onKeyChange(padKey, pressed)
     }
 
-    fun launch(ctx: Context, game: Ps4Game, onLog: (String) -> Unit,
+    fun launch(ctx: Context, game: Ps4Game, swapRedBlue: Boolean, onLog: (String) -> Unit,
                onFrame: (Bitmap) -> Unit, onExit: (Int) -> Unit) {
         val s = Session(Report(ctx, game.titleId))
         synchronized(this) {
@@ -156,12 +220,13 @@ internal object Cb6Runtime {
             log("CB6_STAGE Checking Vortek and X11")
             val error = Cb6Linker.check()
             log("CB6_LINK " + error.ifEmpty { "Vortek + X11 loaded" })
-            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6L report" }
+            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6M report" }
             operation = "Driver selection"
             val driver = GameConfigManager.getActiveTurnipFile(ctx)
             check(RuntimeEngine.getDriverMode(ctx) == "turnip" && driver != null) {
-                "CB6L needs your Turnip ZIP. Import and select it in Graphics."
+                "CB6M needs your Turnip ZIP. Import and select it in Graphics."
             }
+            log("CB6_DRIVER " + (driver.parentFile?.name ?: driver.name).replace(Regex("[^A-Za-z0-9._-]"), "_"))
             log("CB6_STAGE Preparing private core")
             val bundle = unpack(ctx)
             val home = File(ctx.filesDir, "cb6-home").apply { mkdirs() }
@@ -179,7 +244,7 @@ internal object Cb6Runtime {
             val vb = GameConfigManager.getEffectiveVblankFrequency(ctx, game.titleId)
             val mode = GameConfigManager.captainMode(ctx, game.titleId)
             log("CB6_CONFIG requested=$mode ${w}x$h VBlank=$vb readbacks=${cfg.readbacksMode} " +
-                "copy=${cfg.copyGPUBuffers} Turnip via Vortek")
+                "copy=${cfg.copyGPUBuffers} Turnip via Vortek swapRB=$swapRedBlue")
             val icd = File(home, "vortek.json")
             icd.writeText(JSONObject().put("file_format_version", "1.0.0")
                 .put("ICD", JSONObject().put("api_version", "1.3.0")
