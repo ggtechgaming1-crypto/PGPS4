@@ -259,9 +259,9 @@ fun GraphicsSettingsTab(context: Context) {
                 }) { Text(if (thermalProfile == "compat") "✓ Compatibility" else "Compatibility") }
                 var testMode by remember { mutableStateOf(GameConfigManager.captainChoice(context)) }
                 Text("Captain Blood • Test $testMode", fontWeight = FontWeight.Bold)
-                Text("A copies GPU buffers. B skips copies. Off restores normal settings. Restart game after changing.", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("A", "B", "Off").forEach { mode ->
+                Text("Start with B. A/B use accurate readbacks, C/D disable them. A/D copy buffers. Off restores previous settings. Restart after changes.", style = MaterialTheme.typography.bodySmall)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("B", "A", "C", "D", "Off").forEach { mode ->
                         OutlinedButton(onClick = {
                             GameConfigManager.setCaptainChoice(context, mode)
                             testMode = mode

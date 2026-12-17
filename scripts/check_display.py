@@ -63,7 +63,7 @@ assert 'val version = GameBootManager.getGpuLogVersion()' in game
 assert 'lastWaitMs' in boot and 'regmem_stall' in boot
 print('Profile, configuration, controller and diagnostic source checks passed')
 assert 'name == "captainblood"' in cfg
-assert 'copyGPUBuffers = cb == "A"' in cfg and 'if (cb == "A" || cb == "B")' in cfg
+assert 'copyGPUBuffers = cb == "A"' in cfg and 'if (cb in listOf("A", "B", "C", "D"))' in cfg
 assert 'probe?.record(line)' in boot and 'Copy test report' in game
 assert 'GameConfigManager.identifyGame(bin)' in src('MainActivity')
 print("Captain profile and report wiring passed")

@@ -472,7 +472,7 @@ object GameBootManager {
                 }
             }
 
-            appendBridgeLog("[PGPS4-BIONIC] Engine: Bachata S4 0.2.7 Direct Android Bionic (:native_runtime)")
+            appendBridgeLog("[PGPS4-BIONIC] Engine: Bachata S4 Direct Android Bionic (:native_runtime)")
             appendBridgeLog("[PGPS4-BIONIC] Vulkan: $vkLabel | LLE PRX: ${if (staged.isEmpty()) "none" else staged.joinToString(", ")}")
             appendBridgeLog("[PGPS4-BIONIC] Game: $title ($safeId) -> $ebootPath")
 
@@ -828,14 +828,29 @@ private class CaptainProbe(context: Context, id: String, mode: String, driver: S
     private var waits = 0
     private var trims = 0
     private var fault = "-"
+    private var pm4 = 0
+    private val actual = linkedMapOf<String, String>()
+    private val fields = listOf("GPU readbacksMode", "GPU shouldCopyGPUBuffers", "GPU vblankFrequency", "GPU_Vulkan_Driver")
+    private val ansi = Regex("""\x1B\[[0-9;]*m""")
     init { save(0L) }
     private fun save(ms: Long) {
         lastSave = ms
-        prefs.edit().putString("report", "$header\nObserved at ${ms}ms, presentId=$present, wait logs=$waits, memory trims=$trims\nLast wait: $wait\nStatus: $fault").apply()
+        prefs.edit().putString("report", "$header\nObserved at ${ms}ms, presentId=$present, wait logs=$waits, memory trims=$trims\nCore settings: $actual, PM4 type0 logs=$pm4\nLast wait: $wait\nStatus: $fault").apply()
     }
     @Synchronized fun record(line: String) {
         var urgent = false
         when {
+            "PM4 type 0 register write" in line -> { pm4++; urgent = pm4 == 1 }
+            "[Bachata.Crash]" in line && "signal=" in line -> {
+                fault = line.substringAfter("signal=").take(80).let { "signal=$it" }
+                urgent = true
+            }
+            "Unhandled access violation" in line -> { fault += " access violation"; urgent = true }
+            "[Config]" in line || "GPU_Vulkan_Driver:" in line -> {
+                val key = fields.firstOrNull { "$it:" in line } ?: return
+                actual[key] = ansi.replace(line.substringAfter("$key:").trim(), "").take(80)
+                urgent = true
+            }
             "regmem_stall" in line -> {
                 wait = line.substringAfter("regmem_stall").take(200)
                 waits++
