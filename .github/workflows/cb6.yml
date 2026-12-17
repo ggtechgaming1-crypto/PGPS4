@@ -1,0 +1,54 @@
+name: PGPS4 CB6 source test
+on:
+  push:
+    branches: ['captain-cb6-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Prepare separate CB6 app
+        run: python3 cb6/prepare.py
+      - name: Prepare Android X11 and Vortek bridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash cb6/android.sh
+      - name: Check Kotlin before cross-compilation
+        run: gradle :app:compileDebugKotlin --no-daemon --max-workers=3
+      - name: Test the GNM marker and build the ARM64 core with FEX
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb6"
+          docker run --rm -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash /cb6/core-build.sh
+      - name: Assemble PGPS4 CB6
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/cb6"
+          dst=app/src/main/assets/cb6
+          mkdir -p "$dst"
+          cp "$out"/{runtime.zip,manifest.json,version.txt,revision.txt,submodules.txt,NOTICE.android-runtime.md} "$dst/"
+          cp -r "$out/LICENSES" "$dst/"
+          cp "$out/libbachata_host_loader.so" app/src/main/jniLibs/arm64-v8a/
+          gradle :app:assembleDebug --no-daemon --max-workers=3
+          cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6.apk
+          python3 cb6/verify.py PGPS4-CB6.apk
+          sha256sum PGPS4-CB6.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PGPS4-CB6-test
+          path: PGPS4-CB6.apk
+          compression-level: 0
+          if-no-files-found: error

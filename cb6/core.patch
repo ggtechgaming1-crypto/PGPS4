@@ -1,0 +1,661 @@
+diff --git a/src/core/libraries/gnmdriver/gnmdriver.cpp b/src/core/libraries/gnmdriver/gnmdriver.cpp
+index 798c0ad..d5ffca8 100644
+--- a/src/core/libraries/gnmdriver/gnmdriver.cpp
++++ b/src/core/libraries/gnmdriver/gnmdriver.cpp
+@@ -5,6 +5,8 @@
+ #include "gnmdriver.h"
+ 
+ #include <atomic>
++#include <cstdio>
++#include <cstring>
+ 
+ #include "common/assert.h"
+ #include "common/debug.h"
+@@ -1117,8 +1119,26 @@ s32 PS4_SYSV_ABI sceGnmInsertPushMarker(u32* cmdbuf, u32 size, const char* marke
+     return -1;
+ }
+ 
+-int PS4_SYSV_ABI sceGnmInsertSetColorMarker() {
+-    LOG_ERROR(Lib_GnmDriver, "(STUBBED) called");
++s32 PS4_SYSV_ABI sceGnmInsertSetColorMarker(u32* cmdbuf, u32 size, const char* marker, u32 color) {
++    // HLE fallback. Assume the same dword reservation ABI as InsertPushColorMarker.
++    // Preserve the packet boundary without reading guest text or starting a debug scope.
++    // Bound this experimental reservation to 64 KiB, including the header.
++    if (!cmdbuf || !marker || size < 3 || size > 0x4000 || (uintptr_t(cmdbuf) & 3u)) {
++        static std::atomic_flag warned{};
++        if (!warned.test_and_set(std::memory_order_relaxed)) {
++            std::fprintf(stderr, "CB6_REJECT words=%u\n", size);
++        }
++        return -1;
++    }
++    (void)color;
++    const u32 body_words = size - 1;
++    u32* body = WriteHeader<PM4ItOpcode::Nop>(cmdbuf, body_words);
++    std::memset(body, 0, body_words * sizeof(u32));
++    body[0] = PM4CmdNop::PayloadType::Cb6ColorMarker;
++    static std::atomic_flag logged{};
++    if (!logged.test_and_set(std::memory_order_relaxed)) {
++        std::fprintf(stderr, "CB6_EMIT words=%u\n", size);
++    }
+     return ORBIS_OK;
+ }
+ 
+diff --git a/src/core/libraries/gnmdriver/gnmdriver.h b/src/core/libraries/gnmdriver/gnmdriver.h
+index b69d14c..9b290bd 100644
+--- a/src/core/libraries/gnmdriver/gnmdriver.h
++++ b/src/core/libraries/gnmdriver/gnmdriver.h
+@@ -114,7 +114,7 @@ s32 PS4_SYSV_ABI sceGnmInsertDingDongMarker(u32* cmdbuf, u32 size);
+ s32 PS4_SYSV_ABI sceGnmInsertPopMarker(u32* cmdbuf, u32 size);
+ s32 PS4_SYSV_ABI sceGnmInsertPushColorMarker(u32* cmdbuf, u32 size, const char* marker, u32 color);
+ s32 PS4_SYSV_ABI sceGnmInsertPushMarker(u32* cmdbuf, u32 size, const char* marker);
+-int PS4_SYSV_ABI sceGnmInsertSetColorMarker();
++s32 PS4_SYSV_ABI sceGnmInsertSetColorMarker(u32* cmdbuf, u32 size, const char* marker, u32 color);
+ s32 PS4_SYSV_ABI sceGnmInsertSetMarker(u32* cmdbuf, u32 size, const char* marker);
+ int PS4_SYSV_ABI sceGnmInsertThreadTraceMarker();
+ s32 PS4_SYSV_ABI sceGnmInsertWaitFlipDone(u32* cmdbuf, u32 size, s32 vo_handle, u32 buf_idx);
+diff --git a/src/main.cpp b/src/main.cpp
+index 13733ed..1acc84b 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -184,6 +184,7 @@ static void InstallBachataSigsysTrap() {
+ }
+ 
+ int main(int argc, char* argv[]) {
++    std::fprintf(stderr, "CB6_CORE be6bc2e marker-nop-v1\n");
+     InstallBachataSigsysTrap();
+ #ifdef _WIN32
+     SetConsoleOutputCP(CP_UTF8);
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 6aeedcf..6cba27f 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -2,7 +2,10 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <atomic>
++#include <cstdio>
+ #include <cstring>
++#include <iterator>
+ #include <mutex>
+ 
+ #include <boost/preprocessor/stringize.hpp>
+@@ -74,6 +77,86 @@ static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
+ 
+ std::array<u8, 48_KB> Liverpool::ConstantEngine::constants_heap;
+ 
++// Keep only ranges and source names on this command processor thread. This
++// sample excludes CPU writes, DMA and shaders. It never reads guest data.
++struct RecentPm4Writes {
++    struct Entry {
++        uintptr_t start{};
++        u32 bytes{};
++        const char* source{};
++    };
++    std::array<Entry, 128> entries{};
++    size_t next{};
++
++    void Add(uintptr_t start, u32 bytes, const char* source) {
++        entries[next] = Entry{start, bytes, source};
++        next = (next + 1) % entries.size();
++    }
++
++    const char* Find(uintptr_t address) const {
++        for (size_t i = 0; i < entries.size(); ++i) {
++            const auto& entry = entries[(next + entries.size() - 1 - i) % entries.size()];
++            if (address >= entry.start && address - entry.start < entry.bytes) {
++                return entry.source;
++            }
++        }
++        return "unseen";
++    }
++};
++
++static thread_local RecentPm4Writes recent_pm4_writes;
++
++// consumed counts words from this submission only. An empty span with
++// consumed > 0 denotes a partial packet, otherwise it indicates bad input.
++static std::span<const u32> GatherAscPacket(std::span<const u32> input, std::span<u32> scratch,
++                                            u32& saved, bool indirect, u32& consumed) {
++    consumed = 0;
++    if (input.empty()) {
++        return {};
++    }
++    const u32 prefix = indirect ? 0 : saved;
++    if (prefix > scratch.size()) {
++        saved = 0;
++        return {};
++    }
++    const auto words = Pm4PacketDwords(prefix ? scratch.front() : input.front());
++    if (words <= prefix || words > scratch.size()) {
++        if (!indirect) {
++            saved = 0;
++        }
++        return {};
++    }
++    if (!prefix && words <= input.size()) {
++        consumed = words;
++        return input.first(words);
++    }
++    if (indirect) {
++        return {};
++    }
++    consumed = std::min<size_t>(input.size(), words - prefix);
++    std::copy_n(input.begin(), consumed, scratch.begin() + prefix);
++    saved = prefix + consumed;
++    if (saved < words) {
++        return {};
++    }
++    saved = 0;
++    return scratch.first(words);
++}
++
++static bool FitsWords(size_t offset, size_t words, size_t capacity) {
++    return offset <= capacity && words <= capacity - offset;
++}
++
++// The optional NOP and extent word can lie beyond the current packet.
++static u32 ReadExtentHint(std::span<const u32> submission, size_t payload_offset) {
++    constexpr size_t start = 2; // packet header and register offset
++    if (submission.size() < start || !FitsWords(payload_offset, 2, submission.size() - start)) {
++        return 0;
++    }
++    const auto index = start + payload_offset;
++    return submission[index] == 0xc0001000 ? submission[index + 1] : 0;
++}
++
+ static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset) {
+     if (offset > span.size()) {
+         LOG_ERROR(
+@@ -381,6 +464,13 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 }
+ 
+                 switch (nop->data_block[0]) {
++                case PM4CmdNop::PayloadType::Cb6ColorMarker: {
++                    static std::atomic_flag seen{};
++                    if (!seen.test_and_set(std::memory_order_relaxed)) {
++                        std::fprintf(stderr, "CB6_CONSUMED words=%u\n", count + 1);
++                    }
++                    break;
++                }
+                 case PM4CmdNop::PayloadType::PatchedFlip: {
+                     // There is no evidence that GPU CP drives flip events by parsing
+                     // special NOP packets. For convenience lets assume that it does.
+@@ -427,17 +517,32 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::SetConfigReg: {
++                if (count < 2) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 SetConfigReg packet");
++                    break;
++                }
+                 const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                 const auto reg_addr = Regs::ConfigRegWordOffset + set_data->reg_offset;
++                if (!FitsWords(reg_addr, count - 1, std::size(regs.reg_array))) {
++                    LOG_ERROR(Lib_GnmDriver, "PM4 SetConfigReg exceeds register file");
++                    break;
++                }
+                 const auto* payload = reinterpret_cast<const u32*>(header + 2);
+                 std::memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+                 break;
+             }
+             case PM4ItOpcode::SetContextReg: {
++                if (count < 2) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 SetContextReg packet");
++                    break;
++                }
+                 const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+                 const auto reg_addr = Regs::ContextRegWordOffset + set_data->reg_offset;
++                if (!FitsWords(reg_addr, count - 1, std::size(regs.reg_array))) {
++                    LOG_ERROR(Lib_GnmDriver, "PM4 SetContextReg exceeds register file");
++                    break;
++                }
+                 const auto* payload = reinterpret_cast<const u32*>(header + 2);
+-
+                 std::memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+ 
+                 // In the case of HW, render target memory has alignment as color block operates on
+@@ -462,9 +567,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+ 
+                     const auto nop_offset = header->type3.count;
+                     if (nop_offset == 0x0e || nop_offset == 0x0d || nop_offset == 0x0b) {
+-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
+-                                   "NOP hint is missing in CB setup sequence");
+-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
++                        last_cb_extent[col_buf_id].raw = ReadExtentHint(dcb, nop_offset);
+                     } else {
+                         last_cb_extent[col_buf_id].raw = 0;
+                     }
+@@ -485,17 +588,13 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+ 
+                     const auto nop_offset = header->type3.count;
+                     if (nop_offset == 0x04) {
+-                        ASSERT_MSG(payload[nop_offset] == 0xc0001000,
+-                                   "NOP hint is missing in CB setup sequence");
+-                        last_cb_extent[col_buf_id].raw = payload[nop_offset + 1];
++                        last_cb_extent[col_buf_id].raw = ReadExtentHint(dcb, nop_offset);
+                     }
+                     break;
+                 }
+                 case ContextRegs::DbZInfo: {
+                     if (header->type3.count == 8) {
+-                        ASSERT_MSG(payload[20] == 0xc0001000,
+-                                   "NOP hint is missing in DB setup sequence");
+-                        last_db_extent.raw = payload[21];
++                        last_db_extent.raw = ReadExtentHint(dcb, 20);
+                     } else {
+                         last_db_extent.raw = 0;
+                     }
+@@ -507,25 +606,45 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::SetShReg: {
++                if (count < 2) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 SetShReg packet");
++                    break;
++                }
+                 const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+-                const auto set_size = (count - 1) * sizeof(u32);
+-
+-                if (set_data->reg_offset >= 0x200 &&
+-                    set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
+-                    ASSERT(set_size <= sizeof(ComputeProgram));
++                const size_t payload_words = count - 1;
++                const u32 offset = set_data->reg_offset.Value();
++                constexpr size_t cs_words = sizeof(ComputeProgram) / sizeof(u32);
++                if (offset >= 0x200 && offset < 0x200 + cs_words) {
++                    if (!FitsWords(offset - 0x200, payload_words, cs_words)) {
++                        LOG_ERROR(Lib_GnmDriver, "PM4 SetShReg exceeds compute state");
++                        break;
++                    }
+                     auto* addr = reinterpret_cast<u32*>(&mapped_queues[GfxQueueId].cs_state) +
+-                                 (set_data->reg_offset - 0x200);
+-                    std::memcpy(addr, header + 2, set_size);
++                                 (offset - 0x200);
++                    std::memcpy(addr, header + 2, payload_words * sizeof(u32));
+                 } else {
+-                    std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
+-                                header + 2, set_size);
++                    const size_t reg = Regs::ShRegWordOffset + offset;
++                    if (!FitsWords(reg, payload_words, std::size(regs.reg_array))) {
++                        LOG_ERROR(Lib_GnmDriver, "PM4 SetShReg exceeds register file");
++                        break;
++                    }
++                    std::memcpy(&regs.reg_array[reg], header + 2, payload_words * sizeof(u32));
+                 }
+                 break;
+             }
+             case PM4ItOpcode::SetUconfigReg: {
++                if (count < 2) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 SetUconfigReg packet");
++                    break;
++                }
+                 const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+-                std::memcpy(&regs.reg_array[Regs::UconfigRegWordOffset + set_data->reg_offset],
+-                            header + 2, (count - 1) * sizeof(u32));
++                const auto reg_addr = Regs::UconfigRegWordOffset + set_data->reg_offset;
++                if (!FitsWords(reg_addr, count - 1, std::size(regs.reg_array))) {
++                    LOG_ERROR(Lib_GnmDriver, "PM4 SetUconfigReg exceeds register file");
++                    break;
++                }
++                const auto* payload = reinterpret_cast<const u32*>(header + 2);
++                std::memcpy(&regs.reg_array[reg_addr], payload, (count - 1) * sizeof(u32));
+                 break;
+             }
+             case PM4ItOpcode::SetPredication: {
+@@ -816,6 +935,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                     if (!memory->TryWriteBacking(address, &data, num_bytes)) {
+                         memcpy(address, &data, num_bytes);
+                     }
++                    recent_pm4_writes.Add(reinterpret_cast<uintptr_t>(address), num_bytes, "eos");
+                 });
+                 if (event_eos->command == PM4CmdEventWriteEos::Command::GdsStore) {
+                     ASSERT(event_eos->size == 1);
+@@ -835,6 +955,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                         if (!memory->TryWriteBacking(address, &data, num_bytes)) {
+                             memcpy(address, &data, num_bytes);
+                         }
++                        recent_pm4_writes.Add(reinterpret_cast<uintptr_t>(address), num_bytes, "eop");
+                     },
+                     [] { Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop); });
+                 break;
+@@ -876,13 +997,18 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::WriteData: {
++                if (count < 4) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 WriteData packet");
++                    break;
++                }
+                 const auto* write_data = reinterpret_cast<const PM4CmdWriteData*>(header);
+                 ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
+-                const u32 data_size = (header->type3.count.Value() - 2) * 4;
++                const u32 data_size = (count - 3) * sizeof(u32);
+                 u64* address = write_data->Address<u64*>();
+                 if (!write_data->wr_one_addr.Value()) {
+                     MaybeRecordVideoOutLabelLock(vo_port, address, write_data->data, data_size);
+                     std::memcpy(address, write_data->data, data_size);
++                    recent_pm4_writes.Add(reinterpret_cast<uintptr_t>(address), data_size, "gfx-write");
+                 } else {
+                     UNREACHABLE();
+                 }
+@@ -940,6 +1066,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 break;
+             }
+             case PM4ItOpcode::WaitRegMem: {
++                if (count < 6) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 WaitRegMem packet");
++                    break;
++                }
+                 const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+                 // ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+                 if (wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory &&
+@@ -952,7 +1082,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 // there are no other submits to yield to we can sleep the thread
+                 // instead and allow other tasks to run.
+                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
+-                if (vo_port->IsVoLabel(wait_addr) &&
++                if (vo_port && wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory &&
++                    vo_port->IsVoLabel(wait_addr) &&
+                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
+                     if (!wait_reg_mem->Test(regs.reg_array)) {
+                         LOG_WARNING(Render_Vulkan,
+@@ -966,7 +1097,18 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+                 u64 wait_iterations = 0;
+                 while (!wait_reg_mem->Test(regs.reg_array)) {
+ #ifdef ENABLE_BACHATA_RUNTIME
+-                    if (ShouldLogStallIteration(++wait_iterations)) {
++                    ++wait_iterations;
++                    if (wait_iterations >= 2048 && !(wait_iterations & (wait_iterations - 1)) &&
++                        wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory) {
++                        std::fprintf(stderr,
++                                     "CB6_WAIT gfx addr=%#llx value=%#x mask=%#x ref=%#x func=%u n=%llu recent=%s\n",
++                                     static_cast<unsigned long long>(wait_reg_mem->Address<uintptr_t>()),
++                                     *wait_reg_mem->Address<const u32*>(), wait_reg_mem->mask,
++                                     wait_reg_mem->ref, static_cast<u32>(wait_reg_mem->function.Value()),
++                                     static_cast<unsigned long long>(wait_iterations),
++                                     recent_pm4_writes.Find(wait_reg_mem->Address<uintptr_t>()));
++                    }
++                    if (ShouldLogStallIteration(wait_iterations)) {
+                         const bool is_memory = wait_reg_mem->mem_space.Value() ==
+                                                PM4CmdWaitRegMem::MemSpace::Memory;
+                         const u32 value = is_memory ? *wait_reg_mem->Address<const u32*>()
+@@ -984,9 +1126,19 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
+ #endif
+                     YIELD_GFX();
+                 }
++#ifdef ENABLE_BACHATA_RUNTIME
++                if (wait_iterations >= 2048 &&
++                    wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory) {
++                    std::fprintf(stderr, "CB6_RESUMED gfx\n");
++                }
++#endif
+                 break;
+             }
+             case PM4ItOpcode::IndirectBuffer: {
++                if (count < 3) {
++                    LOG_ERROR(Lib_GnmDriver, "Short PM4 IndirectBuffer packet");
++                    break;
++                }
+                 const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+                 if (!Pm4IndirectBufferUsable(indirect_buffer->Address<const u32>(),
+                                              indirect_buffer->ib_size)) {
+@@ -1114,31 +1266,20 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+     while (!acb.empty()) {
+         ProcessCommands();
+ 
+-        auto* header = reinterpret_cast<const PM4Header*>(acb.data());
+-        // Type-1 REG_B lives in the type-3 count field. Size from type first.
+-        u32 next_dw_off = header->type == 1 ? kPm4Type1PacketDwords : header->type3.NumWords() + 1;
+-
+-        // If we have a buffered packet, use it.
+-        if (queue.tmp_dwords > 0) [[unlikely]] {
+-            header = reinterpret_cast<const PM4Header*>(queue.tmp_packet.data());
+-            const u32 packet_dwords = header->type == 1 ? kPm4Type1PacketDwords
+-                                                       : header->type3.NumWords() + 1;
+-            next_dw_off = packet_dwords - queue.tmp_dwords;
+-            std::memcpy(queue.tmp_packet.data() + queue.tmp_dwords, acb.data(),
+-                        next_dw_off * sizeof(u32));
+-            queue.tmp_dwords = 0;
+-        }
+-
+-        // If the packet is split across ring boundary, buffer until next submission
+-        if (next_dw_off > acb.size()) [[unlikely]] {
+-            std::memcpy(queue.tmp_packet.data(), acb.data(), acb.size_bytes());
+-            queue.tmp_dwords = acb.size();
+-            if constexpr (!is_indirect) {
+-                *queue.read_addr += acb.size();
++        // Only the outer ring can wrap. Nested IBs have their own length.
++        u32 next_dw_off = 0;
++        const auto packet = GatherAscPacket(acb, queue.tmp_packet, queue.tmp_dwords,
++                                            is_indirect, next_dw_off);
++        if (packet.empty()) {
++            if (next_dw_off == 0) {
++                LOG_ERROR(Lib_GnmDriver, "Invalid or truncated ASC packet, remaining={}", acb.size());
++            } else if constexpr (!is_indirect) {
++                *queue.read_addr += next_dw_off;
+                 *queue.read_addr %= queue.ring_size_dw;
+             }
+             break;
+         }
++        const auto* header = reinterpret_cast<const PM4Header*>(packet.data());
+ 
+         if (header->type == 2) {
+             // Type-2 packet are used for padding purposes
+@@ -1152,7 +1293,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+         }
+ 
+         if (header->type == 0) {
+-            const auto type0 = ConsumePm4Type0(acb, regs.reg_array);
++            const auto type0 = ConsumePm4Type0(packet, regs.reg_array);
+             if (!type0.consumed) {
+                 LOG_ERROR(Lib_GnmDriver,
+                           "ASC PM4 type 0 exceeds remaining submission. size={} remaining={}",
+@@ -1161,7 +1302,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             }
+             LOG_WARNING(Lib_GnmDriver, "ASC PM4 type 0 register write base={} size={} written={}",
+                         header->type0.base.Value(), header->type0.NumWords(), type0.words_written);
+-            next_dw_off = type0.packet_dwords;
+             acb = NextPacket(acb, next_dw_off);
+             if constexpr (!is_indirect) {
+                 *queue.read_addr += next_dw_off;
+@@ -1171,7 +1311,7 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+         }
+ 
+         if (header->type == 1) {
+-            const auto type1 = ConsumePm4Type1(acb, regs.reg_array);
++            const auto type1 = ConsumePm4Type1(packet, regs.reg_array);
+             if (!type1.consumed) {
+                 LOG_ERROR(Lib_GnmDriver,
+                           "ASC PM4 type 1 exceeds remaining submission. remaining={}", acb.size());
+@@ -1179,7 +1319,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             }
+             LOG_WARNING(Lib_GnmDriver, "ASC PM4 type 1 register write a={} b={} written={}",
+                         Pm4Type1RegA(header->raw), Pm4Type1RegB(header->raw), type1.words_written);
+-            next_dw_off = type1.packet_dwords;
+             acb = NextPacket(acb, next_dw_off);
+             if constexpr (!is_indirect) {
+                 *queue.read_addr += next_dw_off;
+@@ -1206,6 +1345,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             break;
+         }
+         case PM4ItOpcode::IndirectBuffer: {
++            if (packet.size() < 4) {
++                LOG_ERROR(Lib_GnmDriver, "Short PM4 IndirectBuffer packet");
++                break;
++            }
+             const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+             if (!Pm4IndirectBufferUsable(indirect_buffer->Address<const u32>(),
+                                          indirect_buffer->ib_size)) {
+@@ -1256,7 +1399,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                 const VAddr dst_addr = dma_data->DstAddress<VAddr>();
+                 const PM4Header* header =
+                     reinterpret_cast<const PM4Header*>(dst_addr - sizeof(PM4Header));
+-                if (dst_addr >= base_addr && dst_addr < base_addr + acb_size &&
++                if (dst_addr >= base_addr + sizeof(PM4Header) &&
++                    dst_addr < base_addr + acb_size &&
+                     num_bytes == sizeof(PM4CmdDispatchIndirect::GroupDimensions) &&
+                     header->type == 3 && header->type3.opcode == PM4ItOpcode::DispatchDirect) {
+                     indirect_patches.emplace_back(header, src_addr);
+@@ -1283,18 +1427,29 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             break;
+         }
+         case PM4ItOpcode::SetShReg: {
++            if (packet.size() < 3) {
++                LOG_ERROR(Lib_GnmDriver, "Short PM4 SetShReg packet");
++                break;
++            }
+             const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
+-            const auto set_size = (header->type3.NumWords() - 1) * sizeof(u32);
+-
+-            if (set_data->reg_offset >= 0x200 &&
+-                set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
+-                ASSERT(set_size <= sizeof(ComputeProgram));
++            const size_t payload_words = packet.size() - 2;
++            const u32 offset = set_data->reg_offset.Value();
++            constexpr size_t cs_words = sizeof(ComputeProgram) / sizeof(u32);
++            if (offset >= 0x200 && offset < 0x200 + cs_words) {
++                if (!FitsWords(offset - 0x200, payload_words, cs_words)) {
++                    LOG_ERROR(Lib_GnmDriver, "PM4 SetShReg exceeds compute state");
++                    break;
++                }
+                 auto* addr = reinterpret_cast<u32*>(&mapped_queues[vqid + 1].cs_state) +
+-                             (set_data->reg_offset - 0x200);
+-                std::memcpy(addr, header + 2, set_size);
++                             (offset - 0x200);
++                std::memcpy(addr, header + 2, payload_words * sizeof(u32));
+             } else {
+-                std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
+-                            header + 2, set_size);
++                const size_t reg = Regs::ShRegWordOffset + offset;
++                if (!FitsWords(reg, payload_words, std::size(regs.reg_array))) {
++                    LOG_ERROR(Lib_GnmDriver, "PM4 SetShReg exceeds register file");
++                    break;
++                }
++                std::memcpy(&regs.reg_array[reg], header + 2, payload_words * sizeof(u32));
+             }
+             break;
+         }
+@@ -1358,13 +1513,19 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             break;
+         }
+         case PM4ItOpcode::WriteData: {
++            if (packet.size() < 5) {
++                LOG_ERROR(Lib_GnmDriver, "Short PM4 WriteData packet");
++                break;
++            }
+             const auto* write_data = reinterpret_cast<const PM4CmdWriteData*>(header);
+             ASSERT(write_data->dst_sel.Value() == 2 || write_data->dst_sel.Value() == 5);
+-            const u32 data_size = (header->type3.count.Value() - 2) * 4;
++            const u32 data_size = (packet.size() - 4) * sizeof(u32);
+             if (!write_data->wr_one_addr.Value()) {
+                 MaybeRecordVideoOutLabelLock(vo_port, write_data->Address<u64*>(),
+                                              write_data->data, data_size);
+-                std::memcpy(write_data->Address<void*>(), write_data->data, data_size);
++                const auto destination = write_data->Address<void*>();
++                std::memcpy(destination, write_data->data, data_size);
++                recent_pm4_writes.Add(reinterpret_cast<uintptr_t>(destination), data_size, "asc-write");
+             } else {
+                 UNREACHABLE();
+             }
+@@ -1383,6 +1544,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             break;
+         }
+         case PM4ItOpcode::WaitRegMem: {
++            if (packet.size() < 7) {
++                LOG_ERROR(Lib_GnmDriver, "Short PM4 WaitRegMem packet");
++                break;
++            }
+             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
+             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+             if (wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory &&
+@@ -1393,7 +1558,19 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             u64 wait_iterations = 0;
+             while (!wait_reg_mem->Test(regs.reg_array)) {
+ #ifdef ENABLE_BACHATA_RUNTIME
+-                if (ShouldLogStallIteration(++wait_iterations)) {
++                ++wait_iterations;
++                if (wait_iterations >= 2048 && !(wait_iterations & (wait_iterations - 1)) &&
++                    wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory) {
++                    const auto addr = wait_reg_mem->Address<uintptr_t>();
++                    std::fprintf(stderr,
++                                 "CB6_ASC q=%u addr=%#llx value=%#x mask=%#x ref=%#x func=%u n=%llu recent=%s\n",
++                                 vqid, static_cast<unsigned long long>(addr),
++                                 *wait_reg_mem->Address<const u32*>(), wait_reg_mem->mask,
++                                 wait_reg_mem->ref, static_cast<u32>(wait_reg_mem->function.Value()),
++                                 static_cast<unsigned long long>(wait_iterations),
++                                 recent_pm4_writes.Find(addr));
++                }
++                if (ShouldLogStallIteration(wait_iterations)) {
+                     const bool is_memory = wait_reg_mem->mem_space.Value() ==
+                                            PM4CmdWaitRegMem::MemSpace::Memory;
+                     const u32 value = is_memory ? *wait_reg_mem->Address<const u32*>()
+@@ -1414,7 +1591,13 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+             break;
+         }
+         case PM4ItOpcode::ReleaseMem: {
++            if (packet.size_bytes() < sizeof(PM4CmdReleaseMem)) {
++                LOG_ERROR(Lib_GnmDriver, "Short PM4 ReleaseMem packet");
++                break;
++            }
+             const auto* release_mem = reinterpret_cast<const PM4CmdReleaseMem*>(header);
++            const auto selection = release_mem->data_sel.Value();
++            const auto destination = release_mem->Address<uintptr_t>();
+             release_mem->SignalFence(
+                 [pipe_id = queue.pipe_id] {
+                     Platform::IrqC::Instance()->Signal(static_cast<Platform::InterruptId>(pipe_id));
+@@ -1422,6 +1605,12 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+                 [this](VAddr dst, u16 gds_index, u16 num_dwords) {
+                     rasterizer->CopyBuffer(dst, gds_index, num_dwords * sizeof(u32), false, true);
+                 });
++            if (selection == DataSelect::Data32Low) {
++                recent_pm4_writes.Add(destination, 4, "asc-release32");
++            } else if (selection == DataSelect::Data64 || selection == DataSelect::GpuClock64 ||
++                       selection == DataSelect::PerfCounter) {
++                recent_pm4_writes.Add(destination, 8, "asc-release64");
++            }
+             break;
+         }
+         case PM4ItOpcode::EventWrite: {
+diff --git a/src/video_core/amdgpu/liverpool.h b/src/video_core/amdgpu/liverpool.h
+index ba5dbfa..ffc70b2 100644
+--- a/src/video_core/amdgpu/liverpool.h
++++ b/src/video_core/amdgpu/liverpool.h
+@@ -150,13 +150,13 @@ public:
+     }
+ 
+     struct AscQueueInfo {
+-        static constexpr size_t Pm4BufferSize = 1024;
++        static constexpr size_t Pm4BufferSize = (1u << 14) + 1; // max body plus header
+         VAddr map_addr;
+         u32* read_addr;
+         u32 ring_size_dw;
+         u32 pipe_id;
+         std::array<u32, Pm4BufferSize> tmp_packet;
+-        u32 tmp_dwords;
++        u32 tmp_dwords{};
+     };
+     Common::SlotVector<AscQueueInfo> asc_queues{};
+ 
+diff --git a/src/video_core/amdgpu/pm4_cmds.h b/src/video_core/amdgpu/pm4_cmds.h
+index abf58ad..433b260 100644
+--- a/src/video_core/amdgpu/pm4_cmds.h
++++ b/src/video_core/amdgpu/pm4_cmds.h
+@@ -50,7 +50,8 @@ union PM4Type3Header {
+     }
+ 
+     u32 NumWords() const {
+-        return (count + 1) & 0x3fff;
++        // The encoded field stores N - 1. Masking after addition wraps 16384 to zero.
++        return count.Value() + 1;
+     }
+ 
+     u32 raw;
+@@ -231,6 +232,7 @@ struct PM4CmdNop {
+     u32 data_block[0];
+ 
+     enum PayloadType : u32 {
++        Cb6ColorMarker = 0x4342364du,       ///< Inert test marker in a NOP payload
+         DebugMarkerPush = 0x68750001u,      ///< Begin of GPU event scope
+         DebugMarkerPop = 0x68750002u,       ///< End of GPU event scope
+         DebugSetMarker = 0x68750003u,       ///< Set GPU event marker
