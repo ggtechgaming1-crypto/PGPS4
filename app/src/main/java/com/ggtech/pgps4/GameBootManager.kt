@@ -529,7 +529,8 @@ object GameBootManager {
                     probe?.record("exit=$code")
                     runtimeExitCode = code
                     fexOutputNote = "Bionic shadPS4 exited (code=$code)"
-                    appendBridgeLog("[PGPS4-BIONIC] Process exited with code $code")
+                    appendBridgeLog(if (code == -2) "[PGPS4-BIONIC] Service disconnected. Android exit reason pending."
+                        else "[PGPS4-BIONIC] Process exited with code $code")
                 }
             )
 
@@ -828,6 +829,7 @@ private class CaptainProbe(context: Context, id: String, mode: String, driver: S
     private var waits = 0
     private var trims = 0
     private var fault = "-"
+    private var runtimePid = 0
     private var pm4 = 0
     private val actual = linkedMapOf<String, String>()
     private val fields = listOf("GPU readbacksMode", "GPU shouldCopyGPUBuffers", "GPU vblankFrequency", "GPU_Vulkan_Driver")
@@ -835,11 +837,15 @@ private class CaptainProbe(context: Context, id: String, mode: String, driver: S
     init { save(0L) }
     private fun save(ms: Long) {
         lastSave = ms
-        prefs.edit().putString("report", "$header\nObserved at ${ms}ms, presentId=$present, wait logs=$waits, memory trims=$trims\nCore settings: $actual, PM4 type0 logs=$pm4\nLast wait: $wait\nStatus: $fault").apply()
+        prefs.edit().putString("report", "$header\nObserved at ${ms}ms, presentId=$present, wait logs=$waits, memory trims=$trims\nRuntime PID=$runtimePid\nCore settings: $actual, PM4 type0 logs=$pm4\nLast wait: $wait\nStatus: $fault").apply()
     }
     @Synchronized fun record(line: String) {
         var urgent = false
         when {
+            ":native_runtime PID=" in line -> {
+                runtimePid = line.substringAfter(":native_runtime PID=").takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+                urgent = true
+            }
             "PM4 type 0 register write" in line -> { pm4++; urgent = pm4 == 1 }
             "[Bachata.Crash]" in line && "signal=" in line -> {
                 fault = line.substringAfter("signal=").take(80).let { "signal=$it" }
@@ -865,5 +871,64 @@ private class CaptainProbe(context: Context, id: String, mode: String, driver: S
         }
         val ms = android.os.SystemClock.elapsedRealtime() - start
         if (urgent || ms - lastSave >= 2000L) save(ms)
+    }
+}
+
+// Match a disconnected runtime against the saved session. This also works with
+// CB2's timestamped report when the OS still has the record after an update.
+internal object CaptainExit {
+    private val busy = java.util.concurrent.atomic.AtomicBoolean()
+    private fun details(ctx: Context, report: String): String {
+        if (!report.contains("exit=-2")) return "No disconnect recorded for this test"
+        val start = report.substringBefore('\n').substringAfterLast(" / ").toLongOrNull()
+            ?: return "Missing session timestamp"
+        val elapsed = report.substringAfter("Observed at ", "").substringBefore("ms").toLongOrNull()
+            ?: return "Missing duration"
+        val expected = start + elapsed
+        val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val pid = report.substringAfter("Runtime PID=", "").substringBefore('\n').toIntOrNull() ?: 0
+        val matches = manager.getHistoricalProcessExitReasons(ctx.packageName, pid, 32).filter {
+            it.processName == ctx.packageName + ":native_runtime" &&
+                it.timestamp >= start && kotlin.math.abs(it.timestamp - expected) <= 5000L &&
+                (pid == 0 || it.pid == pid)
+        }
+        if (matches.size != 1) return "No unique Android exit record. Retry after 5 sec."
+        val e = matches.single()
+        val reason = when (e.reason) {
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+            android.app.ApplicationExitInfo.REASON_CRASH -> "Java crash"
+            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
+            android.app.ApplicationExitInfo.REASON_SIGNALED -> "signal"
+            android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
+            android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "self exit"
+            android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "user requested"
+            else -> "other"
+        }
+        val summary = "Android: $reason (${e.reason}), status=${e.status}, RSS=${e.rss} KB, PSS=${e.pss} KB"
+        if (e.reason != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) return summary
+        val trace = try {
+            e.traceInputStream?.use { CaptainTrace.summary(it) } ?: "Trace unavailable"
+        } catch (_: Exception) { "Trace unreadable" }
+        return "$summary\n$trace"
+    }
+
+    fun copy(context: Context) {
+        val ctx = context.applicationContext
+        val report = ctx.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
+            .getString("report", null)
+        if (report == null) {
+            android.widget.Toast.makeText(ctx, "No test report", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!busy.compareAndSet(false, true)) return
+        Thread({
+            val reason = try { details(ctx, report) } catch (_: Exception) { "Exit history unavailable" }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                busy.set(false)
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("Captain Blood", "$report\n$reason"))
+                android.widget.Toast.makeText(ctx, "Report copied", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, "PGPS4-ExitReport").start()
     }
 }

@@ -269,13 +269,7 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 }
                 OutlinedButton(onClick = {
-                    val report = context.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
-                        .getString("report", null)
-                    if (report != null) {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Captain Blood", report))
-                    }
-                    android.widget.Toast.makeText(context, if (report == null) "No test report" else "Report copied", android.widget.Toast.LENGTH_SHORT).show()
+                    CaptainExit.copy(context)
                 }) { Text("Copy last Captain Blood report") }
                 val thermalDesc = when (thermalProfile) {
                     "compat" -> "60 Hz VBlank • No FPS hook or frame generation. FPS may be unavailable. Choose Balanced to restore saved timing."
