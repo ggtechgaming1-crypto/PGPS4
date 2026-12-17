@@ -117,7 +117,9 @@ fun GamePlayScreen(
     val vblankFreq = remember { GameConfigManager.getEffectiveVblankFrequency(screenCtx, titleId) }
     var fgMode by remember { mutableStateOf(GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId)) }
     val output = remember(titleId) { GameConfigManager.loadConfig(screenCtx, titleId) }
-    val cap = remember(titleId) { GameConfigManager.globalFpsTarget(screenCtx) }
+    val bootCompat = remember(titleId) { GameConfigManager.useTitleCompat(screenCtx, titleId) }
+    var nextCompat by remember(titleId) { mutableStateOf(bootCompat) }
+    val cap = remember(titleId) { if (bootCompat) 0 else GameConfigManager.globalFpsTarget(screenCtx) }
     var surfaceSize by remember(titleId) { mutableStateOf("pending") }
     val bootFgMode = remember { GameConfigManager.getEffectiveFrameGenMode(screenCtx, titleId) }
     var activeSurfaceRef by remember { mutableStateOf<Surface?>(null) }
@@ -301,6 +303,19 @@ fun GamePlayScreen(
 
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
+                    if (titleId != "global" && titleId != "CUSA00000") {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Compatibility • This game", color = Color.White,
+                                fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = nextCompat, onCheckedChange = { enabled ->
+                                GameConfigManager.setTitleCompat(screenCtx, titleId, enabled)
+                                nextCompat = enabled
+                            })
+                        }
+                        Text(if (nextCompat != bootCompat) "Restart game to apply" else
+                            "Accurate readbacks, buffer copies, 60 Hz VBlank, no FPS hook. May reduce FPS.",
+                            color = Color.LightGray, fontSize = 11.sp)
+                    }
                     // Section: Display, FPS & Logs
                     Text("DISPLAY, FPS & LOGS", color = Color(0xFF9E7BFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
 
@@ -332,7 +347,7 @@ fun GamePlayScreen(
                         listOf("off" to "OFF", "2x" to "2x Fast", "2x_hq" to "2x HQ").forEach { (modeVal, label) ->
                             val selected = fgMode == modeVal
                             Button(
-                                enabled = cap == 0,
+                                enabled = !bootCompat && cap == 0 && GameConfigManager.getThermalProfile(screenCtx) != "compat",
                                 onClick = {
                                     fgMode = modeVal
                                     GameConfigManager.setFrameGenMode(screenCtx, titleId, modeVal)
@@ -408,6 +423,18 @@ fun GamePlayScreen(
 
             // Toggleable Live GPU / Driver / Glitch Log Drawer (strict graphics filter)
             if (showLogPanel) {
+                var panelText by remember { mutableStateOf(sessionLog) }
+                LaunchedEffect(Unit) {
+                    var seen = -1L
+                    while (true) {
+                        val version = GameBootManager.getGpuLogVersion()
+                        if (version != seen) {
+                            panelText = GameBootManager.getGpuDriverLogText()
+                            seen = version
+                        }
+                        delay(400L)
+                    }
+                }
                 val ctx = LocalContext.current
                 Column(
                     modifier = Modifier
@@ -435,7 +462,7 @@ fun GamePlayScreen(
                             Button(
                                 onClick = {
                                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("PGPS4 GPU Log", sessionLog))
+                                    cm.setPrimaryClip(ClipData.newPlainText("PGPS4 GPU Log", panelText))
                                     Toast.makeText(ctx, "GPU/Driver log copied!", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.height(28.dp),
@@ -459,7 +486,7 @@ fun GamePlayScreen(
                         }
                     }
                     Text(
-                        text = sessionLog,
+                        text = panelText,
                         color = Color(0xFFD9ECFF),
                         fontSize = 11.sp,
                         modifier = Modifier
@@ -523,6 +550,7 @@ private fun IsolatedFpsHudPill(
     surfaceSize: String,
     modifier: Modifier = Modifier
 ) {
+    var gpuWait by remember { mutableStateOf(false) }
     var liveFps by remember { mutableStateOf(0f) }
     var liveBaseFps by remember { mutableStateOf(0f) }
     var liveFrameMs by remember { mutableStateOf(0f) }
@@ -530,6 +558,7 @@ private fun IsolatedFpsHudPill(
 
     LaunchedEffect(Unit) {
         while (true) {
+            gpuWait = GameBootManager.recentGpuWait()
             liveFps = GameBootManager.getLiveFps()
             liveBaseFps = GameBootManager.getLiveBaseFps()
             liveFrameMs = GameBootManager.getLiveFrameTimeMs()
@@ -558,7 +587,7 @@ private fun IsolatedFpsHudPill(
         val msStr = String.format(java.util.Locale.US, "%.1fms", liveFrameMs)
         "$fpsInt FPS  $msStr$zfgTag | Surface $surfaceSize"
     } else {
-        "-- FPS$zfgTag | Surface $surfaceSize"
+        if (gpuWait) "GPU wait • Check Compatibility" else "-- FPS$zfgTag | Surface $surfaceSize"
     }
     Box(
         modifier = modifier

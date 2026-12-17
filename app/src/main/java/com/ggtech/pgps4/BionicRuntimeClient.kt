@@ -20,6 +20,7 @@ import java.io.InputStreamReader
 object BionicRuntimeClient {
     @Volatile private var serviceMessenger: Messenger? = null
     @Volatile private var activeConn: ServiceConnection? = null
+    @Volatile private var logWritePfd: ParcelFileDescriptor? = null
     @Volatile private var logReadPfd: ParcelFileDescriptor? = null
 
     fun isAvailable(context: Context): Boolean {
@@ -43,12 +44,14 @@ object BionicRuntimeClient {
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
         logReadPfd = readEnd
+        logWritePfd = writeEnd
 
         Thread({
             try {
                 BufferedReader(InputStreamReader(FileInputStream(readEnd.fileDescriptor))).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
+                        if (logReadPfd !== readEnd) break
                         onLog(line!!)
                     }
                 }
@@ -58,17 +61,34 @@ object BionicRuntimeClient {
             }
         }, "PGPS4-BionicLogReader").start()
 
+        val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+        lateinit var conn: ServiceConnection
+        fun finish(code: Int) {
+            if (activeConn !== conn || !ended.compareAndSet(false, true)) return
+            try { writeEnd.close() } catch (_: Throwable) {}
+            // Keep the normal exit bound until stop() retires the native process.
+            if (serviceMessenger == null) {
+                activeConn = null
+                serviceMessenger = null
+                try { appCtx.unbindService(conn) } catch (_: Throwable) {}
+            }
+            onExit(code)
+        }
         val clientMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
             override fun handleMessage(msg: Message) {
                 if (msg.what == BionicRuntimeService.MSG_EXIT) {
                     val code = msg.data.getInt(BionicRuntimeService.KEY_EXIT_CODE, -1)
-                    onExit(code)
+                    finish(code)
                 }
             }
         })
 
-        val conn = object : ServiceConnection {
+        conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (activeConn !== this || ended.get()) {
+                    try { writeEnd.close() } catch (_: Throwable) {}
+                    return
+                }
                 val remote = Messenger(binder)
                 serviceMessenger = remote
                 try {
@@ -85,15 +105,23 @@ object BionicRuntimeClient {
                     remote.send(m)
                 } catch (t: Throwable) {
                     onLog("[PGPS4-BIONIC] IPC send failed: ${t.message}")
-                    onExit(-1)
+                    finish(-1)
                 } finally {
                     try { writeEnd.close() } catch (_: Throwable) {}
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                if (activeConn !== this) return
                 serviceMessenger = null
                 onLog("[PGPS4-BIONIC] :native_runtime process disconnected")
+                finish(-2)
+            }
+            override fun onBindingDied(name: ComponentName) {
+                finish(-2)
+            }
+            override fun onNullBinding(name: ComponentName) {
+                finish(-2)
             }
         }
 
@@ -103,7 +131,7 @@ object BionicRuntimeClient {
         if (!bound) {
             try { writeEnd.close() } catch (_: Throwable) {}
             onLog("[PGPS4-BIONIC] ERROR: Could not bind BionicRuntimeService")
-            onExit(-1)
+            finish(-1)
         }
     }
 
@@ -123,6 +151,8 @@ object BionicRuntimeClient {
         if (conn != null && context != null) {
             try { context.applicationContext.unbindService(conn) } catch (_: Throwable) {}
         }
+        try { logWritePfd?.close() } catch (_: Throwable) {}
+        logWritePfd = null
         try { logReadPfd?.close() } catch (_: Throwable) {}
         logReadPfd = null
     }

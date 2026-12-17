@@ -77,7 +77,7 @@ object GameConfigManager {
         val intH = preset.height
         val winW = p.getInt("global_windowWidth", intW).coerceIn(320, 3840)
         val winH = p.getInt("global_windowHeight", intH).coerceIn(180, 2160)
-        return GameConfig(
+        val base = GameConfig(
             runtimeMode = "BIONIC",
             audioBackend = str("audioBackend", "SDL"),
             isDevKit = bool("isDevKit", false),
@@ -114,6 +114,23 @@ object GameConfigManager {
             dumpShaders = bool("dumpShaders", false),
             patchShaders = bool("patchShaders", false)
         )
+        // Never persist these overrides into the user's global profile.
+        return if (useTitleCompat(context, titleId)) base.copy(
+            readbacks = true, readbacksMode = 2, copyGPUBuffers = true,
+            directMemoryAccess = false, presentMode = "Fifo", fexTso = true,
+            fexMultiblock = false, fexMaxInst = 2000, fpsLimit = 0
+        ) else base
+    }
+
+    fun useTitleCompat(context: Context, titleId: String): Boolean =
+        titleId.isNotBlank() && titleId != "global" &&
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("compat_title_$titleId", false)
+
+    fun setTitleCompat(context: Context, titleId: String, enabled: Boolean) {
+        if (titleId.isBlank() || titleId == "global") return
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("compat_title_$titleId", enabled).apply()
     }
 
     fun saveConfig(context: Context, titleId: String, cfg: GameConfig, saveDisplay: Boolean = false) {
@@ -164,7 +181,7 @@ object GameConfigManager {
             .putBoolean("${k}_dumpShaders", cfg.dumpShaders)
             .putBoolean("${k}_patchShaders", cfg.patchShaders)
             .apply()
-        syncAllConfigJsons(context, null, k)
+        // SharedPreferences is updated immediately. Write runtime files once at launch.
     }
 
     fun getResolutionBadge(context: Context): String {
@@ -222,26 +239,26 @@ object GameConfigManager {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString("thermal_profile", "balanced") ?: "balanced"
         return when (raw) {
-            "cool", "balanced", "turbo" -> raw
+            "compat", "cool", "balanced", "turbo" -> raw
             else -> "balanced"
         }
     }
 
     fun setThermalProfile(context: Context, profile: String) {
         val clean = when (profile) {
-            "cool", "balanced", "turbo" -> profile
+            "compat", "cool", "balanced", "turbo" -> profile
             else -> "balanced"
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString("thermal_profile", clean).apply()
-        syncAllConfigJsons(context, null, "global")
     }
 
     fun globalFpsTarget(context: Context): Int =
         if (getThermalProfile(context) == "cool") 30 else 0
 
     fun getEffectiveFrameGenMode(context: Context, titleId: String): String {
-        if (getThermalProfile(context) == "cool") return "off"
+        if (useTitleCompat(context, titleId)) return "off"
+        if (getThermalProfile(context) in listOf("cool", "compat")) return "off"
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val k = if (titleId.isBlank()) "global" else titleId
         val raw = p.getString("${k}_zfgMode", null) ?: p.getString("global_zfgMode", "off") ?: "off"
@@ -261,7 +278,6 @@ object GameConfigManager {
             .putString("${k}_zfgMode", clean)
             .putString("global_zfgMode", clean)
             .apply()
-        syncAllConfigJsons(context, null, "global")
     }
 
     fun frameGenLabel(mode: String): String = when (mode) {
@@ -271,30 +287,25 @@ object GameConfigManager {
     }
 
     fun getEffectiveVblankFrequency(context: Context, titleId: String = "global"): Int {
+        if (useTitleCompat(context, titleId)) return 60
         val p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (getThermalProfile(context) == "compat") return 60
         return p.getInt("global_vblankFreq", 60).coerceIn(10, 240)
     }
 
     fun setVblankFrequency(context: Context, titleId: String = "global", freq: Int): Int {
+        if (getThermalProfile(context) == "compat") return 60
         val clean = freq.coerceIn(10, 240)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putInt("global_vblankFreq", clean).putInt("global_fpsLimit", 0).apply()
-        syncAllConfigJsons(context, null, titleId)
-        listOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
-            .forEach { r -> try { applyVblankToTomls(r, clean) } catch (_: Throwable) {} }
         return clean
     }
 
-    private fun cleanBrokenStubTomls(root: File) {
-        if (!root.exists()) return
-        try {
-            root.walkTopDown().maxDepth(5).forEach { f ->
-                if (f.isFile && f.name.equals("config.toml", true) && f.readLines().size < 25) f.delete()
-            }
-        } catch (_: Throwable) {}
-    }
+    // Only emulator settings belong here. Do not traverse saves, caches or game data.
+    private val configDirs = listOf("user", ".local/share/shadPS4", ".config/shadPS4", "")
 
-    fun syncAllConfigJsons(context: Context, extraRoot: File?, titleId: String = "global") {
+    @Synchronized
+    private fun syncAllConfigJsons(context: Context, root: File, titleId: String) {
         val cfg = loadConfig(context, titleId)
         val freq = getEffectiveVblankFrequency(context, titleId)
         val thermal = getThermalProfile(context)
@@ -306,23 +317,16 @@ object GameConfigManager {
         val isSyncLog = cfg.logType.equals("sync", true)
         val audioOrd = if (cfg.audioBackend.equals("OpenAL", true)) 1 else 0
 
-        val roots = linkedSetOf(File(context.filesDir, "runtime"), File(context.filesDir, "bachata_runtime"))
-        if (extraRoot != null) roots.add(extraRoot)
-        val targets = linkedSetOf<File>()
-        for (r in roots) {
-            cleanBrokenStubTomls(r)
-            targets.add(File(r, "user/config.json"))
-            targets.add(File(r, ".local/share/shadPS4/config.json"))
-            if (r.exists()) try {
-                r.walkTopDown().maxDepth(5).forEach { f ->
-                    if (f.isFile && f.name == "config.json") targets.add(f)
-                }
-            } catch (_: Throwable) {}
-        }
+        val targets = configDirs.map { dir -> File(File(root, dir), "config.json") }
+            .filterIndexed { i, file -> i < 2 || file.isFile }
         for (f in targets) try {
             f.parentFile?.mkdirs()
             val raw = if (f.exists()) f.readText().trim() else ""
-            val rootObj = if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
+            if (raw.isNotEmpty() && !raw.startsWith("{")) {
+                android.util.Log.w("PGPS4-Config", "Skipped unexpected format: $f")
+                continue
+            }
+            val rootObj = if (raw.isEmpty()) JSONObject() else JSONObject(raw)
 
             val gpu = rootObj.optJSONObject("GPU") ?: JSONObject()
             gpu.put("vblank_frequency", freq)
@@ -372,32 +376,15 @@ object GameConfigManager {
             log.put("skip_duplicate", true)
             rootObj.put("Log", log)
 
-            f.writeText(rootObj.toString(2))
+            val updated = rootObj.toString(2)
+            if (raw != updated) writeConfig(f, updated)
         } catch (e: Exception) {
             android.util.Log.w("PGPS4-Config", "Cannot update $f", e)
         }
     }
 
-    private fun collectConfigTomls(root: File, seed: Boolean = false): List<File> {
-        cleanBrokenStubTomls(root)
-        val found = linkedSetOf<File>()
-        if (root.exists()) try {
-            root.walkTopDown().maxDepth(5).forEach {
-                if (it.isFile && it.name.equals("config.toml", true) && it.readLines().size >= 25) found.add(it)
-            }
-        } catch (_: Throwable) {}
-        return found.toList()
-    }
-
-    private fun applyVblankToTomls(runtimeRoot: File, freq: Int) {
-        for (f in collectConfigTomls(runtimeRoot, false)) try {
-            var t = f.readText()
-            t = replaceToml(t, "vblankDivider", "1")
-            t = upsertTomlInSection(t, "GPU", "vblankFrequency", freq.toString())
-            t = upsertTomlInSection(t, "GPU", "vblank_frequency", freq.toString())
-            f.writeText(t)
-        } catch (_: Throwable) {}
-    }
+    private fun collectConfigTomls(root: File): List<File> =
+        configDirs.map { File(File(root, it), "config.toml") }.filter { it.isFile }
 
     fun frameGenTargetHz(vblankFreq: Int, fgMode: String): Int {
         val base = vblankFreq.coerceIn(10, 240)
@@ -454,15 +441,20 @@ object GameConfigManager {
     }
 
     fun applyConfigToShadPs4(context: Context, runtimeRoot: File, titleId: String) {
-        XmlPatchManager.syncToRuntime(context, runtimeRoot)
+        try {
+            XmlPatchManager.syncToRuntime(context, runtimeRoot)
+        } catch (e: Exception) {
+            android.util.Log.w("PGPS4-Config", "Patch sync failed, applying display settings", e)
+        }
         val cfg = loadConfig(context, titleId)
 
         syncAllConfigJsons(context, runtimeRoot, titleId)
-        val targets = collectConfigTomls(runtimeRoot, false)
+        val targets = collectConfigTomls(runtimeRoot)
         for (file in targets) {
             try {
                 if (!file.exists()) continue
-                var txt = file.readText()
+                val original = file.readText()
+                var txt = original
                 txt = replaceToml(txt, "screenWidth", cfg.internalScreenWidth.toString())
                 txt = replaceToml(txt, "screenHeight", cfg.internalScreenHeight.toString())
                 val targetVblankFreq = getEffectiveVblankFrequency(context, titleId)
@@ -470,19 +462,20 @@ object GameConfigManager {
                 txt = upsertTomlInSection(txt, "GPU", "vblankFrequency", targetVblankFreq.toString())
                 txt = upsertTomlInSection(txt, "GPU", "vblank_frequency", targetVblankFreq.toString())
                 txt = replaceToml(txt, "isDevKit", cfg.isDevKit.toString())
+                txt = replaceToml(txt, "directMemoryAccess", cfg.directMemoryAccess.toString())
                 txt = replaceToml(txt, "copyGPUBuffers", cfg.copyGPUBuffers.toString())
                 txt = replaceToml(txt, "shouldCopyGPUBuffers", cfg.copyGPUBuffers.toString())
-                val rbMode = if (cfg.readbacks) "1" else "0"
+                val rbMode = cfg.readbacksMode.coerceIn(0, 2).toString()
                 txt = replaceToml(txt, "readbacks", cfg.readbacks.toString())
-                txt = replaceToml(txt, "readbackLinearImages", cfg.readbacks.toString())
+                txt = replaceToml(txt, "readbackLinearImages", cfg.readbackLinearImages.toString())
                 txt = replaceToml(txt, "readbacksMode", rbMode)
                 txt = replaceToml(txt, "readbacks_mode", rbMode)
-                txt = replaceToml(txt, "pipelineCacheEnable", "true")
-                txt = replaceToml(txt, "pipeline_cache_enabled", "true")
+                txt = replaceToml(txt, "pipelineCacheEnable", cfg.pipelineCache.toString())
+                txt = replaceToml(txt, "pipeline_cache_enabled", cfg.pipelineCache.toString())
                 txt = replaceToml(txt, "pipelineCacheArchive", "false")
                 txt = replaceToml(txt, "pipeline_cache_archived", "false")
                 val thermalProfile = getThermalProfile(context)
-                val targetPresentMode = if (thermalProfile == "turbo") "\"Mailbox\"" else "\"Fifo\""
+                val targetPresentMode = "\"${resolvePresentMode(cfg.presentMode, thermalProfile, targetVblankFreq)}\""
                 txt = replaceToml(txt, "presentMode", targetPresentMode)
                 txt = replaceToml(txt, "present_mode", targetPresentMode)
                 txt = replaceToml(txt, "nullGpu", cfg.nullGpu.toString())
@@ -498,10 +491,23 @@ object GameConfigManager {
                 txt = replaceToml(txt, "logFilter", targetLogFilter)
                 txt = replaceToml(txt, "log_filter", targetLogFilter)
                 txt = replaceToml(txt, "audio_backend", "\"${cfg.audioBackend}\"")
-        txt = replaceToml(txt, "volumeSlider", "100")
-                file.writeText(txt)
-            } catch (_: Exception) {
+                if (txt != original) writeConfig(file, txt)
+            } catch (e: Exception) {
+                android.util.Log.w("PGPS4-Config", "Cannot write $file", e)
             }
+        }
+    }
+
+    @Synchronized
+    private fun writeConfig(file: File, text: String) {
+        val atomic = android.util.AtomicFile(file)
+        val output = atomic.startWrite()
+        try {
+            output.write(text.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (e: Exception) {
+            atomic.failWrite(output)
+            throw e
         }
     }
 

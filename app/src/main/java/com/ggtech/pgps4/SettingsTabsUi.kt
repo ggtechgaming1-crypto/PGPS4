@@ -252,7 +252,13 @@ fun GraphicsSettingsTab(context: Context) {
                     update(cfg.copy(resLabel = "540p", internalScreenWidth = 960, internalScreenHeight = 540,
                         windowWidth = 960, windowHeight = 540), "All games: 540p + Cool. Restart game.")
                 }) { Text("540p + Cool • All games") }
+                OutlinedButton(onClick = {
+                    thermalProfile = "compat"
+                    GameConfigManager.setThermalProfile(context, "compat")
+                    statusMsg = "Compatibility enabled. Restart game."
+                }) { Text(if (thermalProfile == "compat") "✓ Compatibility" else "Compatibility") }
                 val thermalDesc = when (thermalProfile) {
+                    "compat" -> "60 Hz VBlank • No FPS hook or frame generation. FPS may be unavailable. Choose Balanced to restore saved timing."
                     "cool" -> "30 FPS target if supported • Frame generation off"
                     "turbo" -> "Turbo • No PGPS4 FPS cap"
                     else -> "Balanced • No PGPS4 FPS cap"
@@ -431,10 +437,10 @@ fun GraphicsSettingsTab(context: Context) {
                     }
                 )
 
-                var vblankInput by remember {
+                var vblankInput by remember(thermalProfile) {
                     mutableStateOf(GameConfigManager.getEffectiveVblankFrequency(context, "global").toString())
                 }
-                var activeVblank by remember {
+                var activeVblank by remember(thermalProfile) {
                     mutableStateOf(GameConfigManager.getEffectiveVblankFrequency(context, "global"))
                 }
                 val applyVblank: () -> Unit = {
@@ -463,7 +469,7 @@ fun GraphicsSettingsTab(context: Context) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedTextField(
-                        value = vblankInput,
+                        value = vblankInput, enabled = thermalProfile != "compat",
                         onValueChange = { raw -> vblankInput = raw.filter { it.isDigit() }.take(3) },
                         singleLine = true,
                         placeholder = { Text("60") },
@@ -476,7 +482,7 @@ fun GraphicsSettingsTab(context: Context) {
                         ),
                         modifier = Modifier.weight(1f)
                     )
-                    Button(onClick = applyVblank) {
+                    Button(enabled = thermalProfile != "compat", onClick = applyVblank) {
                         Text("APPLY")
                     }
                 }
@@ -488,7 +494,7 @@ fun GraphicsSettingsTab(context: Context) {
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    if (thermalProfile == "cool") "Disabled in Cool mode" else "Restart the game to apply",
+                    if (thermalProfile in listOf("cool", "compat")) "Disabled by current profile" else "Restart the game to apply",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -500,9 +506,9 @@ fun GraphicsSettingsTab(context: Context) {
                             statusMsg = "ZeroFG -> $label"
                         }
                         if (fgMode == modeVal) {
-                            Button(enabled = thermalProfile != "cool", onClick = onPick) { Text(label) }
+                            Button(enabled = thermalProfile !in listOf("cool", "compat"), onClick = onPick) { Text(label) }
                         } else {
-                            OutlinedButton(enabled = thermalProfile != "cool", onClick = onPick) { Text(label) }
+                            OutlinedButton(enabled = thermalProfile !in listOf("cool", "compat"), onClick = onPick) { Text(label) }
                         }
                     }
                 }

@@ -16,10 +16,16 @@ for key, field in [('internal_screen_width','internalScreenWidth'),('internal_sc
     assert f'gpu.put("{key}", cfg.{field}' in cfg
 assert game.index('holder.setFixedSize(output.windowWidth, output.windowHeight)') < game.index('holder.addCallback')
 assert 'surfaceSize = "${width}x$height"' in game
-assert 'val effectivePacerFps = GameConfigManager.globalFpsTarget(ctx)' in boot
+assert 'val effectivePacerFps = if (titleCompat) 0 else GameConfigManager.globalFpsTarget(ctx)' in boot
 assert 'initialFpsLimit = effectivePacerFps' in boot
 assert 'if (getThermalProfile(context) == "cool") 30 else 0' in cfg
-assert 'if (getThermalProfile(context) == "cool") return "off"' in cfg
+assert 'if (getThermalProfile(context) in listOf("cool", "compat")) return "off"' in cfg
+assert 'if (getThermalProfile(context) == "compat") return 60' in cfg
+assert 'PGPS4_SKIP_PACER=' in boot
+assert 'envp.contains("PGPS4_SKIP_PACER=1")' in src("BionicRuntimeService")
+assert 'if (skipPacer) null else Thread' in src("BionicRuntimeService")
+assert 'runtimeExitCode = code' in boot and 'GameBootManager.runtimeExitCode' in src("MainActivity")
+assert 'activeConn !== conn || !ended.compareAndSet(false, true)' in src("BionicRuntimeClient")
 print('Display and Cool mode wiring checks passed')
 # Run only the existing timer with a fake acquire callback. No JNI or runtime loaded.
 cpp = (root / 'cpp/pgps4_fps_pacer.cpp').read_text().split('bool install_got_hook')[0].replace('#include <jni.h>','')
@@ -42,3 +48,17 @@ with tempfile.TemporaryDirectory() as tmp:
     exe = tmp + '/pacer'
     subprocess.run(['g++','-std=c++20','-pthread','-x','c++','-','-o',exe],input=cpp,text=True,check=True)
     subprocess.run([exe],check=True)
+
+assert 'readbacksMode = 2, copyGPUBuffers = true' in cfg
+assert 'cfg.readbacksMode.coerceIn(0, 2).toString()' in cfg
+assert 'cfg.readbackLinearImages.toString()' in cfg
+assert 'if (useTitleCompat(context, titleId)) return 60' in cfg
+assert 'if (useTitleCompat(context, titleId)) return "off"' in cfg
+assert 'GameBootManager.titleKey(playingBin)' in src('MainActivity')
+assert 'GameConfigManager.setTitleCompat(screenCtx, titleId, enabled)' in game
+assert 'cleanBrokenStubTomls' not in cfg and 'cfg.delete()' not in runtime
+assert 'android.util.AtomicFile(file)' in cfg
+assert 'writer !== target' in src('BachataControlServer')
+assert 'val version = GameBootManager.getGpuLogVersion()' in game
+assert 'lastWaitMs' in boot and 'regmem_stall' in boot
+print('Profile, configuration, controller and diagnostic source checks passed')

@@ -110,7 +110,9 @@ class BionicRuntimeService : Service() {
                     writeLine(logPfd, "[PGPS4-BIONIC] ERROR: libbachata_native_runtime.so load failed: ${NativeRuntimeBridge.getLoadError()}")
                     return@Thread
                 }
-                val pacerStatus = NativeFpsLimiter.installAndSet(initialFpsLimit)
+                val skipPacer = envp.contains("PGPS4_SKIP_PACER=1")
+                val pacerStatus = if (skipPacer) "Compatibility (hook skipped)"
+                    else NativeFpsLimiter.installAndSet(initialFpsLimit)
                 writeLine(logPfd, "[PGPS4-FPS] $pacerStatus | requested=${if (initialFpsLimit > 0) "${initialFpsLimit}fps" else "Auto"}")
                                 try {
                     SDLActivity.setContext(applicationContext)
@@ -149,7 +151,7 @@ class BionicRuntimeService : Service() {
                     writeLine(logPfd, "[PGPS4-BIONIC] onNativeExit($exitCode)")
                 }
                 val fd = logPfd?.fd ?: -1
-                val fpsReporter = Thread({
+                val fpsReporter = if (skipPacer) null else Thread({
                     while (running.get()) {
                         try {
                             Thread.sleep(500L)
@@ -170,10 +172,11 @@ class BionicRuntimeService : Service() {
                     code = NativeRuntimeBridge.run(surface, false, argv, envp, workDir, fd)
                 } finally {
                     running.set(false)
-                    try { fpsReporter.interrupt() } catch (_: Throwable) {}
+                    try { fpsReporter?.interrupt() } catch (_: Throwable) {}
                 }
                 writeLine(logPfd, "[PGPS4-BIONIC] NativeRuntimeBridge.run returned $code")
             } catch (t: Throwable) {
+                android.util.Log.e("PGPS4-BIONIC", "Runtime failure", t)
                 writeLine(logPfd, "[PGPS4-BIONIC] EXCEPTION: ${t.javaClass.simpleName}: ${t.message}")
             } finally {
                 try { activeAudioServer?.stop() } catch (_: Throwable) {}

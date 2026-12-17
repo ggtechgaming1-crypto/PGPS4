@@ -133,16 +133,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var lastPolledGpuLogVer = -1L
     private val sessionPollRunnable = object : Runnable {
         override fun run() {
             if (playingBinState.value != null) {
-                gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
-                val curVer = GameBootManager.getGpuLogVersion()
-                if (curVer != lastPolledGpuLogVer) {
-                    lastPolledGpuLogVer = curVer
-                    gameSessionLogState.value = GameBootManager.getGpuDriverLogText()
+                val ended = GameBootManager.runtimeExitCode
+                if (ended != null) {
+                    exitGameSession()
+                    if (ended != 0) {
+                        Toast.makeText(this@MainActivity,
+                            "Game stopped ($ended). Check Logs before restarting.", Toast.LENGTH_LONG).show()
+                    }
+                    return
                 }
+                gameSessionStatusState.value = NativeRuntimeBridge.getGameSessionStatus()
+                // The in-game log panel already polls on demand.
                 fexBridgeNoteState.value = GameBootManager.getFexBridgeNote()
                 mainHandler.postDelayed(this, 400L)
             }
@@ -430,7 +434,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onTouchMaskChange = { maskBit, held -> updateTouchOverlayMask(maskBit, held) },
                         onExitClick = { exitGameSession() },
-                        titleId = playingBin.sfoTitleId ?: "global"
+                        titleId = GameBootManager.titleKey(playingBin)
                     )
                 } else {
                     Pgps4HomeScreen(
@@ -646,6 +650,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun exitGameSession() {
+        gameSessionLogState.value = GameBootManager.getBridgeLogText()
         mainHandler.removeCallbacks(sessionPollRunnable)
         touchOverlayMask = 0
         gameSessionActive = false

@@ -16,9 +16,9 @@ import java.util.concurrent.atomic.AtomicLong
 object BachataControlServer {
     private val running = AtomicBoolean(false)
     private var boundSocket: LocalSocket? = null
-    private var serverSocket: LocalServerSocket? = null
+    @Volatile private var serverSocket: LocalServerSocket? = null
     private var clientSocket: LocalSocket? = null
-    private var writer: BufferedWriter? = null
+    @Volatile private var writer: BufferedWriter? = null
     private var acceptThread: Thread? = null
     private var logCb: ((String) -> Unit)? = null
     private val writeExec = Executors.newSingleThreadExecutor { r ->
@@ -75,11 +75,15 @@ object BachataControlServer {
             val srv = LocalServerSocket(bindSock.fileDescriptor)
             serverSocket = srv
             onLog("[PGPS4-CTRL] Listening on $socketPath (exists=${sockFile.exists()})")
-            acceptThread = Thread({
-                while (running.get()) {
+            acceptThread = Thread(acceptLoop@ {
+                while (running.get() && serverSocket === srv) {
                     try {
                         val client = srv.accept() ?: break
                         synchronized(this) {
+                            if (!running.get() || serverSocket !== srv) {
+                                client.close()
+                                return@acceptLoop
+                            }
                             try { clientSocket?.close() } catch (_: Throwable) {}
                             clientSocket = client
                             writer = BufferedWriter(OutputStreamWriter(client.outputStream))
@@ -88,8 +92,9 @@ object BachataControlServer {
                         sendRaw("BACHATA/1 HELLO version=2 contract=$contractToken\n")
                         pushSnapshot()
                         val reader = BufferedReader(InputStreamReader(client.inputStream))
-                        while (running.get()) {
+                        while (running.get() && serverSocket === srv) {
                             val line = reader.readLine() ?: break
+                            if (serverSocket !== srv) break
                             if (line.startsWith("BACHATA/1 EVENT Frame") && !line.startsWith("BACHATA/1 EVENT FrameGen")) {
                                 val seen = frameEventCount.incrementAndGet()
                                 if (seen <= 3L) {
@@ -111,7 +116,7 @@ object BachataControlServer {
                             }
                         }
                     } catch (t: Throwable) {
-                        if (running.get()) {
+                        if (running.get() && serverSocket === srv) {
                             onLog("[PGPS4-CTRL] Accept loop note: ${t.message}")
                             Thread.sleep(100)
                         }
@@ -125,21 +130,23 @@ object BachataControlServer {
     }
 
     private fun sendRaw(line: String) {
+        // Never hold the lifecycle lock during blocking socket I/O.
+        val target = writer ?: return
         writeExec.execute {
-            synchronized(this) {
-                try {
-                    writer?.write(line)
-                    writer?.flush()
-                } catch (t: Throwable) {
-                    if (running.get()) logCb?.invoke("[PGPS4-CTRL] TX error: ${t.message}")
-                }
+            if (!running.get() || writer !== target) return@execute
+            try {
+                target.write(line)
+                target.flush()
+            } catch (t: Exception) {
+                if (writer === target) logCb?.invoke("[PGPS4-CTRL] TX error: ${t.message}")
             }
         }
     }
 
     fun onKeyChange(key: XKeycode, pressed: Boolean) {
         synchronized(activeKeys) {
-            if (pressed) activeKeys.add(key) else activeKeys.remove(key)
+            val changed = if (pressed) activeKeys.add(key) else activeKeys.remove(key)
+            if (!changed) return
         }
         pushSnapshot()
     }
@@ -222,11 +229,13 @@ object BachataControlServer {
         synchronized(activeKeys) { activeKeys.clear() }
         extraMask = 0
         synchronized(this) {
-            try { writer?.close() } catch (_: Throwable) {}
+            // The socket owns the stream. Closing a buffered writer can block flushing stale input.
+            writer = null
+            try { clientSocket?.shutdownOutput() } catch (_: Throwable) {}
+            try { clientSocket?.shutdownInput() } catch (_: Throwable) {}
             try { clientSocket?.close() } catch (_: Throwable) {}
             try { serverSocket?.close() } catch (_: Throwable) {}
             try { boundSocket?.close() } catch (_: Throwable) {}
-            writer = null
             clientSocket = null
             serverSocket = null
             boundSocket = null

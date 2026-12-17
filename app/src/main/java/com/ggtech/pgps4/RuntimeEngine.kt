@@ -70,15 +70,9 @@ object RuntimeEngine {
         for (cfg in targets) {
             try {
                 if (!cfg.exists()) continue
-                val lines = cfg.readLines()
-                if (lines.size < 25) {
-                    cfg.delete()
-                    continue
-                }
                 var txt = cfg.readText()
                 txt = Regex("""(?m)^screenWidth\s*=\s*\d+""").replace(txt, "screenWidth = $width")
                 txt = Regex("""(?m)^screenHeight\s*=\s*\d+""").replace(txt, "screenHeight = $height")
-                txt = Regex("""(?m)^readbacksMode\s*=\s*\d+""").replace(txt, "readbacksMode = 0")
                 txt = Regex("""(?m)^logSync\s*=\s*(?:true|false)""").replace(txt, "logSync = false")
                 cfg.writeText(txt)
             } catch (_: Exception) {}
@@ -564,7 +558,7 @@ CopyGPUCmdBuffers = false
         )
         for (cfg in targets) {
             try {
-                if (!cfg.exists() || cfg.readLines().size < 25) {
+                if (!cfg.exists() || cfg.length() == 0L) {
                     cfg.parentFile?.mkdirs()
                     cfg.writeText(defaultToml)
                 }

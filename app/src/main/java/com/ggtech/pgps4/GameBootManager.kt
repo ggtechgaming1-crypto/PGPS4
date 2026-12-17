@@ -23,6 +23,8 @@ object GameBootManager {
 
     @Volatile
     private var appContext: Context? = null
+    @Volatile var runtimeExitCode: Int? = null
+        private set
 
     @Volatile
     private var activeSurface: Surface? = null
@@ -40,8 +42,9 @@ object GameBootManager {
     private val ansiEscapeRegex = Regex("\u001B\\[[;\\d]*[A-Za-z]")
     @Volatile private var mainSystemLogEnabled: Boolean = false
     @Volatile private var gpuDriverLogEnabled: Boolean = false
-    @Volatile private var sessionLogOut: java.io.FileOutputStream? = null
+    @Volatile private var sessionLogOut: java.io.BufferedOutputStream? = null
     @Volatile private var sessionLogOpenAttempted: Boolean = false
+    private var lastFlushMs = 0L
     private var lastGpuLineRaw: String = ""
     private var lastGpuRepeatCount: Int = 1
 
@@ -53,7 +56,7 @@ object GameBootManager {
         sessionLogOut = try {
             val dir = java.io.File("/storage/emulated/0/PGPS4")
             dir.mkdirs()
-            java.io.FileOutputStream(java.io.File(dir, "last_session.log"), !truncate)
+            java.io.FileOutputStream(java.io.File(dir, "last_session.log"), !truncate).buffered(32768)
         } catch (_: Throwable) {
             null
         }
@@ -127,6 +130,8 @@ object GameBootManager {
 
     private fun isGpuOrDriverLogLine(clean: String): Boolean {
         if (clean.isBlank()) return false
+        if ("regmem_stall" in clean || "BACHATA_BLOCK_DIAG" in clean ||
+            "low system memory" in clean || "VK_ERROR" in clean) return true
         if (clean.contains("[Kernel.Fs]") ||
             clean.contains("[Lib.AudioOut]") ||
             clean.contains("[GGPS4-AUDIO]") ||
@@ -151,7 +156,7 @@ object GameBootManager {
         ) {
             return false
         }
-        return clean.contains("[Render.Vulkan]") ||
+        return clean.contains("[PGPS4-BIONIC]") || clean.contains("[PGPS4-Display]") || clean.contains("[Render.Vulkan]") ||
             clean.contains("[Render]") ||
             clean.contains("[PGPS4-FG]") ||
             clean.contains("[PGPS4-FPS]") ||
@@ -191,6 +196,7 @@ object GameBootManager {
         val wantGpu = gpuDriverLogEnabled
         if (!wantMain && !wantGpu) return
 
+        if (!wantMain && ("ApplyDueLabelRetirement" in line || "BACHATA_INPUT" in line)) return
         val clean = stripAnsi(line).trimEnd()
         if (clean.isEmpty()) return
 
@@ -206,6 +212,12 @@ object GameBootManager {
                 }
                 try {
                     sessionLogOut?.write((clean + "\n").toByteArray(Charsets.UTF_8))
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastFlushMs >= 500L || clean.contains("Process exited") ||
+                        clean.contains("regmem_stall") || clean.contains("<Critical>")) {
+                        sessionLogOut?.flush()
+                        lastFlushMs = now
+                    }
                 } catch (_: Throwable) {}
             }
             if (wantGpu && isGpuOrDriverLogLine(clean)) {
@@ -257,12 +269,18 @@ object GameBootManager {
 
     fun getBridgeLogText(): String = getGpuDriverLogText()
 
+    fun titleKey(bin: Ps4BinaryInfo): String =
+        (bin.sfoTitleId?.takeIf { it.isNotBlank() } ?: bin.name.substringBefore('/'))
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "CUSA00000" }
+
     fun startSession(
         bin: Ps4BinaryInfo,
         pgps4Root: File,
         appFilesDir: File,
         surface: Surface
     ): Result<ActiveGameSessionInfo> {
+        runtimeExitCode = null
+        lastWaitMs = -10000L
         val ebootPath = bin.filePath
             ?: return Result.failure(IllegalStateException("Selected game has no local file path"))
 
@@ -272,9 +290,7 @@ object GameBootManager {
         val ebootFile = File(ebootPath)
         val gameDir = ebootFile.parentFile ?: pgps4Root
         val title = bin.sfoTitle ?: bin.sfoTitleId ?: bin.name
-        val safeId = (bin.sfoTitleId ?: bin.name.substringBefore('/'))
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .ifBlank { "CUSA00000" }
+        val safeId = titleKey(bin)
 
         val sessionDir = File(pgps4Root, "sessions/$safeId").apply { mkdirs() }
         activeSurface = surface
@@ -332,16 +348,18 @@ object GameBootManager {
             try { GameConfigManager.applyConfigToShadPs4(ctx, runtimeRoot, safeId) } catch (_: Throwable) {}
 
             resetFpsTracker()
-            val thermalProfile = GameConfigManager.getThermalProfile(ctx)
+            val titleCompat = GameConfigManager.useTitleCompat(ctx, safeId)
+            val thermalProfile = if (titleCompat) "compat" else GameConfigManager.getThermalProfile(ctx)
             val wantAnyLog = mainSystemLogEnabled || gpuDriverLogEnabled
             val vblankFreq = GameConfigManager.getEffectiveVblankFrequency(ctx, safeId)
             val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
             val targetHz = GameConfigManager.frameGenTargetHz(vblankFreq, fgMode)
             val refreshMilliHz = targetHz * 1000
-            val effectivePacerFps = GameConfigManager.globalFpsTarget(ctx)
+            val effectivePacerFps = if (titleCompat) 0 else GameConfigManager.globalFpsTarget(ctx)
             val drvMode = RuntimeEngine.getDriverMode(ctx)
             val bootCfg = GameConfigManager.loadConfig(ctx, safeId)
             appendBridgeLog("[PGPS4-Display] Global request ${bootCfg.internalScreenWidth}x${bootCfg.internalScreenHeight} | Output ${bootCfg.windowWidth}x${bootCfg.windowHeight} | FPS target=$effectivePacerFps (0=auto)")
+            appendBridgeLog("[PGPS4-BIONIC] Title=$safeId Compatibility=$titleCompat RB=${bootCfg.readbacksMode} CopyBuf=${bootCfg.copyGPUBuffers} VBlank=$vblankFreq")
             val effectivePresent = GameConfigManager.resolvePresentMode(bootCfg.presentMode, thermalProfile, vblankFreq)
             val wsiPresentMode = when (effectivePresent) {
                 "Fifo" -> "fifo"
@@ -352,7 +370,7 @@ object GameBootManager {
             }
             val fexMaxInst = if (bootCfg.fexMaxInst > 0) bootCfg.fexMaxInst.toString() else when (thermalProfile) {
                 "cool" -> "2000"
-                "balanced" -> "2500"
+                "balanced", "compat" -> "2500"
                 else -> "5000"
             }
             val envList = mutableListOf(
@@ -362,7 +380,8 @@ object GameBootManager {
                 "XDG_CACHE_HOME=${File(runtimeRoot, ".cache").absolutePath}",
                 "XDG_RUNTIME_DIR=${tmpDir.absolutePath}",
                 "TMPDIR=${tmpDir.absolutePath}",
-                "PGPS4_THERMAL_PROFILE=$thermalProfile",
+                "PGPS4_THERMAL_PROFILE=${if (thermalProfile == "compat") "balanced" else thermalProfile}",
+                "PGPS4_SKIP_PACER=${if (thermalProfile == "compat") 1 else 0}",
                 "BACHATA_DISPLAY_REFRESH_MILLIHZ=$refreshMilliHz",
                 "BACHATA_HOTPATH_LOGGING=${if (wantAnyLog) "1" else "0"}",
                 "SDL_ANDROID_LOW_LATENCY_AUDIO=1",
@@ -488,6 +507,7 @@ object GameBootManager {
                 workDir = runtimeRoot.absolutePath,
                 initialFpsLimit = effectivePacerFps,
                 onLog = { line ->
+                    if (line.contains("regmem_stall")) lastWaitMs = android.os.SystemClock.elapsedRealtime()
                     if (line.startsWith("PGPS4_SC_FPS=")) {
                         onSwapchainFpsSample(line.substringAfter("PGPS4_SC_FPS="))
                     } else if (line.contains("BACHATA_PRESENT_TRACE")) {
@@ -502,6 +522,7 @@ object GameBootManager {
                     }
                 },
                 onExit = { code ->
+                    runtimeExitCode = code
                     fexOutputNote = "Bionic shadPS4 exited (code=$code)"
                     appendBridgeLog("[PGPS4-BIONIC] Process exited with code $code")
                 }
@@ -584,6 +605,11 @@ object GameBootManager {
     }
 
     fun stopSession(): String {
+        synchronized(logLock) {
+            try { sessionLogOut?.close() } catch (_: Exception) {}
+            sessionLogOut = null
+            sessionLogOpenAttempted = true
+        }
         resetFpsTracker()
         activeSurface = null
         lastPressedButtons = emptySet()
@@ -595,6 +621,8 @@ object GameBootManager {
     }
 
 
+    @Volatile private var lastWaitMs = -10000L
+    fun recentGpuWait(): Boolean = android.os.SystemClock.elapsedRealtime() - lastWaitMs < 4000L
     private val fpsLockObj = Any()
     private val frameTimestampsNs = LongArray(256)
     private var frameWriteIdx = 0
@@ -664,6 +692,8 @@ object GameBootManager {
         }
     }
 
+    private val statePattern = Regex("""state=([A-Za-z0-9_]+)""")
+    private val activePattern = Regex("""active=([A-Za-z0-9_]+)""")
     private val ctrlFpsRegex = Regex("""(?:output_?fps|source_?fps|fps)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
     private val ctrlMsRegex = Regex("""(?:frame_?time_?ms|frametime_?ms)=([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
 
@@ -673,8 +703,8 @@ object GameBootManager {
     fun getLiveFrameGenState(): String = liveFrameGenState
 
     fun onControlFrameGenEvent(line: String) {
-        val stateMatch = Regex("""state=([A-Za-z0-9_]+)""").find(line)?.groupValues?.get(1)
-        val activeMatch = Regex("""active=([A-Za-z0-9_]+)""").find(line)?.groupValues?.get(1)
+        val stateMatch = statePattern.find(line)?.groupValues?.get(1)
+        val activeMatch = activePattern.find(line)?.groupValues?.get(1)
         liveFrameGenState = when {
             !stateMatch.isNullOrBlank() -> stateMatch
             activeMatch == "true" || activeMatch == "1" -> "active"
