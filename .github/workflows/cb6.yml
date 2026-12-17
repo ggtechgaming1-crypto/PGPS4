@@ -20,6 +20,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
+          cache-read-only: false
           gradle-version: '8.10.2'
       - name: Prepare separate CB6 app
         run: python3 cb6/prepare.py
@@ -28,11 +29,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash cb6/android.sh
       - name: Check Kotlin before cross-compilation
-        run: gradle :app:compileDebugKotlin --no-daemon --max-workers=3
+        run: gradle :app:compileDebugKotlin --build-cache --no-daemon --max-workers=3
+      - name: Restore ARM64 runtime
+        uses: actions/cache/restore@v4
+        id: core
+        with:
+          path: ${{ runner.temp }}/cb6
+          key: cb6-arm64-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh', 'cb6/core.patch', 'cb6/test_*') }}
+      - name: Restore compiler objects
+        uses: actions/cache/restore@v4
+        id: objects
+        if: steps.core.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/cb6-objects
+          key: cb6-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh') }}-${{ hashFiles('cb6/core.patch') }}
+          restore-keys: cb6-objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh') }}-
       - name: Test the GNM marker and build the ARM64 core with FEX
+        if: steps.core.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/cb6"
-          docker run --rm -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash /cb6/core-build.sh
+          mkdir -p "$RUNNER_TEMP/cb6" "$RUNNER_TEMP/cb6-objects"
+          docker run --rm -v "$RUNNER_TEMP/cb6-objects:/ccache" -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=1G -e CMAKE_C_COMPILER_LAUNCHER=ccache -e CMAKE_CXX_COMPILER_LAUNCHER=ccache -v "$GITHUB_WORKSPACE/cb6:/cb6:ro" -v "$RUNNER_TEMP/cb6:/out" debian:trixie bash -ec 'apt-get update -qq && apt-get install -y --no-install-recommends ccache && bash /cb6/core-build.sh && ccache -s'
+      - name: Save compiler objects
+        uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.objects.outcome == 'success' && steps.objects.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/cb6-objects
+          key: ${{ steps.objects.outputs.cache-primary-key }}
+      - name: Verify runtime archive
+        run: |
+          cd "$RUNNER_TEMP/cb6"
+          test "$(sha256sum runtime.zip | cut -d' ' -f1)" = "$(cat version.txt)"
+          test -s libbachata_host_loader.so
+          unzip -tq runtime.zip
+      - name: Save verified ARM64 runtime
+        uses: actions/cache/save@v4
+        if: steps.core.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/cb6
+          key: cb6-arm64-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cb6/core-build.sh', 'cb6/core.patch', 'cb6/test_*') }}
       - name: Assemble PGPS4 CB6
         run: |
           set -eu
@@ -42,7 +76,7 @@ jobs:
           cp "$out"/{runtime.zip,manifest.json,version.txt,revision.txt,submodules.txt,NOTICE.android-runtime.md} "$dst/"
           cp -r "$out/LICENSES" "$dst/"
           cp "$out/libbachata_host_loader.so" app/src/main/jniLibs/arm64-v8a/
-          gradle :app:assembleDebug --no-daemon --max-workers=3
+          gradle :app:assembleDebug --build-cache --no-daemon --max-workers=3
           cp app/build/outputs/apk/debug/app-debug.apk PGPS4-CB6.apk
           python3 cb6/verify.py PGPS4-CB6.apk
           sha256sum PGPS4-CB6.apk
