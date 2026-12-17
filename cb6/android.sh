@@ -23,7 +23,7 @@ unset GH_TOKEN
 apk=$(find "$work/bridge" -name '*.apk' -print -quit)
 test -s "$apk"
 sha256sum "$apk"
-printf 'CB6K Android bridge from %s run %s\n' "$repo" "$id" > "$RUNNER_TEMP/CB6K-link.txt"
+printf 'CB6L Android bridge from %s run %s\n' "$repo" "$id" > "$RUNNER_TEMP/CB6L-link.txt"
 unzip -Z1 "$apk" > "$work/files"
 for lib in libc++_shared.so libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
   if grep -Fxq "lib/arm64-v8a/$lib" "$work/files"; then
@@ -34,9 +34,32 @@ ndk=$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail 
 if ! test -s "$out/libc++_shared.so"; then
     cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$out/"
 fi
+# Run a tiny real ARM64 link test before building the application.
+python3 cb6/version_probe.py "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang" 2>&1 | tee -a "$RUNNER_TEMP/CB6L-link.txt"
 # Android handles DT_NEEDED. Do not force a stand-in Winlator library into every APK.
 rc=0
 python3 cb6/bridge_deps.py "$apk" "$out" --allow-winlator-build || rc=$?
+if [[ $rc == 0 && -s "$out/libwinlator.so" ]]; then
+    # A direct dependency must remain available. If its metadata cannot be
+    # proved, use the same pinned NDK source path used for an absent provider.
+    PYTHONPATH=cb6 python3 - "$out/libwinlator.so" "$ndk" <<'WIN' || rc=$?
+import sys
+import subprocess
+from pathlib import Path
+from elf_versions import prepare_winlator
+from link_group import say
+path,ndk=map(Path,sys.argv[1:])
+sysroot=ndk/'toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/31'
+try:
+    prepare_winlator(path,sysroot,say)
+except (ValueError,subprocess.CalledProcessError) as exc:
+    say(f'Cannot verify required Winlator: {exc}. Trying pinned NDK source.')
+    sys.exit(42)
+WIN
+    if [[ $rc == 42 ]]; then
+        readelf -W -d -V --dyn-syms "$out/libwinlator.so" > "$RUNNER_TEMP/CB6L-rejected.txt" 2>&1 || true
+    fi
+fi
 if [[ $rc == 42 ]]; then
     git init -q "$work/x"
     git -C "$work/x" fetch --depth=1 https://github.com/JICA98/bachata-xserver.git 80e65f396e20efe819e499be225b94c445bfda34
@@ -52,7 +75,7 @@ if [[ $rc == 42 ]]; then
        done
        echo '#define MEMFREE(p) do { if (p) { free(p); (p) = NULL; } } while (0)'
        echo '#define CLOSEFD(fd) do { if ((fd) >= 0) { close(fd); (fd) = -1; } } while (0)'
-       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6k"'
+       echo '#define APP_ROOT_DIR "/data/data/com.ggtech.pgps4.cb6l"'
        echo '#define APP_FILES_DIR APP_ROOT_DIR "/files"'
        echo '#define APP_CACHE_DIR APP_ROOT_DIR "/cache"'
        echo '#define LIBVULKAN_PATH "/system/lib64/libvulkan.so"'

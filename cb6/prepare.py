@@ -10,14 +10,15 @@ def section(s,a,b,new):
     start=s.index(a)
     return s[:start]+new+s[s.index(b,start):]
 p=Path('app/build.gradle.kts')
-s=change(p.read_text(),'applicationId = "com.ggtech.pgps4"','applicationId = "com.ggtech.pgps4.cb6k"')
+s=change(p.read_text(),'applicationId = "com.ggtech.pgps4"','applicationId = "com.ggtech.pgps4.cb6l"')
 s=change(s,'    packaging {','''    packaging {
-        jniLibs.keepDebugSymbols += "**/libbachata_host_loader.so"''')
+        jniLibs.keepDebugSymbols += "**/libbachata_host_loader.so"
+        jniLibs.keepDebugSymbols += "**/libwinlator.so"''')
 # Use the runner's own debug signing identity for this isolated package.
 s=section(s,'    signingConfigs {','    namespace =','')
 p.write_text(s)
 p=root/'AndroidManifest.xml'
-s=change(p.read_text(),'android:label="PGPS4"','android:label="PGPS4 CB6K"')
+s=change(p.read_text(),'android:label="PGPS4"','android:label="PGPS4 CB6L"')
 s=section(s,'            <service\n            android:name=".BionicRuntimeService"', '    </application>', '')
 p.write_text(s.replace('android:allowBackup="true"','android:allowBackup="false"'))
 p=java/'GameBootManager.kt'
@@ -42,11 +43,11 @@ s=change(s,'if (wantGpu && isGpuOrDriverLogLine(clean))','if (wantGpu && (clean.
 # Map the optional state-based control path to the same pad keys as the touch overlay.
 for button,old,new in [('Cross (X)','J','N'),('Circle (O)','K','B'),('Square','I','V'),('Triangle','L','C')]:
     s=change(s, f'"{button}" -> "KEY_{old}"', f'"{button}" -> "KEY_{new}"')
-s=s.replace('last_session.log','cb6k_session.log').replace('sessions/$safeId','cb6k-sessions/$safeId')
+s=s.replace('last_session.log','cb6l_session.log').replace('sessions/$safeId','cb6l-sessions/$safeId')
 s=s[:s.index('private class CaptainProbe(')].rstrip()+'\n'
 p.write_text(s)
 p=java/'MainActivity.kt'
-p.write_text(p.read_text().replace('last_session.log','cb6k_session.log'))
+p.write_text(p.read_text().replace('last_session.log','cb6l_session.log'))
 for old in ('BionicRuntimeService.kt','BionicRuntimeClient.kt'):
     (java/old).unlink()
 p=java/'RuntimeEngine.kt'
@@ -76,19 +77,19 @@ s=change(s,'            log.put("enable", anyLog)','''            log.put("enabl
             log.put("filter", "*:Warning")''')
 p.write_text(s)
 p=java/'SettingsTabsUi.kt'
-s=section(p.read_text(),'                var testMode by remember','                val thermalDesc =','''                Text("CB6K • Captain Blood", fontWeight = FontWeight.Bold)
+s=section(p.read_text(),'                var testMode by remember','                val thermalDesc =','''                Text("CB6L • Captain Blood", fontWeight = FontWeight.Bold)
                 var linkResult by remember { mutableStateOf("") }
                 OutlinedButton(onClick = {
                     val error = Cb6Linker.check()
-                    linkResult = if (error.isEmpty()) "JNI OK • Vortek + X11" else "CB6K JNI / $error"
+                    linkResult = if (error.isEmpty()) "JNI OK • Vortek + X11" else "CB6L JNI / $error"
                     if (error.isNotEmpty()) {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("CB6K JNI", linkResult))
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("CB6L JNI", linkResult))
                     }
                 }) { Text("Check JNI") }
                 if (linkResult.isNotEmpty()) {
                     Text(linkResult, style = MaterialTheme.typography.bodySmall)
-                    if (linkResult.startsWith("CB6K JNI")) Text("Error copied")
+                    if (linkResult.startsWith("CB6L JNI")) Text("Error copied")
                 }
                 Text("Runs a separate ARM64 core to test GPU markers. Import Turnip below, then open the extracted game.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = {
@@ -98,8 +99,8 @@ s=section(p.read_text(),'                var testMode by remember','            
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("CB6", report))
                     }
-                    android.widget.Toast.makeText(context, if (report == null) "No CB6 session" else "CB6K report copied", android.widget.Toast.LENGTH_SHORT).show()
-                }) { Text("Copy CB6K report") }
+                    android.widget.Toast.makeText(context, if (report == null) "No CB6 session" else "CB6L report copied", android.widget.Toast.LENGTH_SHORT).show()
+                }) { Text("Copy CB6L report") }
 ''')
 s=s.replace("Engine: Direct Android Bionic (shadPS4 + FEXCore)", "CB6 • shadPS4 ARM64 + FEXCore + Vortek")
 s=section(s,'                var vkLoaderMode by remember','                // All packed & imported drivers','''                Text("CB6 uses your selected Turnip driver via Vortek.")
@@ -143,4 +144,4 @@ s=change(s,'''                            input.readFully(reqBytes)
 s=change(s,'            try { Os.close(clientFd)', '            try { borrowed?.close() } catch (_: Exception) {}\n            try { Os.close(clientFd)')
 p.write_text(s)
 assert 'libsLoaded' not in s and 'loadLibrary("winlator")' not in s
-print('Prepared com.ggtech.pgps4.cb6k')
+print('Prepared com.ggtech.pgps4.cb6l')

@@ -7,16 +7,17 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile
 import bridge_deps as deps
+import elf_versions
 
 HERE = Path(__file__).resolve().parent
-GROUP = 'libcb6k_group.so'
+GROUP = 'libcb6l_group.so'
 RENDER = 'libvortekrenderer.so'
 X11 = 'libbachata_xserver.so'
 ADRENO = 'libadrenotools.so'
 WIN = 'libwinlator.so'
 ENTRY = [RENDER, X11, ADRENO]
 # Collections used across the renderer/Winlator boundary, not Android API symbols.
-API = re.compile(r'(?:ArrayList|HashMap|LinkedList|HashSet|SparseArray|StringBuilder|RingBuffer|SharedMemory|SysVSharedMemory|GPUImage|SocketStream)_[a-zA-Z0-9_]+\Z')
+API = re.compile(r'(?:ArrayList|ArrayBuffer|HashMap|LinkedList|HashSet|SparseArray|StringBuilder|RingBuffer|SharedMemory|SysVSharedMemory|GPUImage|SocketStream)_[a-zA-Z0-9_]+\Z')
 # Revisions tied to the original ARM64 runtime, with the original Winlator tree last.
 SOURCES = [
     ('JICA98/bachata-xserver','80e65f396e20efe819e499be225b94c445bfda34','x'),
@@ -26,9 +27,9 @@ SOURCES = [
 ]
 
 def say(s):
-    print('CB6K '+s,flush=True)
+    print('CB6L '+s,flush=True)
     if 'RUNNER_TEMP' in os.environ:
-        with (Path(os.environ['RUNNER_TEMP'])/'CB6K-link.txt').open('a') as f:
+        with (Path(os.environ['RUNNER_TEMP'])/'CB6L-link.txt').open('a') as f:
             f.write(s+'\n')
 
 def elf(path, *args):
@@ -70,6 +71,7 @@ def closure(folder, roots):
             raise ValueError('Bad dependency '+name)
         lib=folder/name
         if not lib.is_file(): raise ValueError('Missing group member: '+name)
+        elf_versions.validate(lib)
         files[name]=symbols(lib)
         todo.extend(edges(lib))
     return files
@@ -83,6 +85,7 @@ def audit(folder, label):
     files=closure(folder,[GROUP])
     if not set(ENTRY).issubset(edges(folder/GROUP)):
         raise ValueError('Loader missing direct Vortek, X11 or AdrenoTools edge')
+    say(f'{label}: verified DT_VERNEED, version hashes and dependency names for '+', '.join(files))
     required=files[RENDER][0]
     for name in sorted(required):
         providers=[p for p,(_,g) in files.items() if name in g]
@@ -138,7 +141,7 @@ def units(root, gaps):
     # Use only upstream collection implementation units. No fabricated ABI,
     # empty stubs, or forwarding functions that silently return success.
     groups={n.split('_')[0] for n in gaps}
-    if not groups.issubset({'ArrayList','HashMap','HashSet','SparseArray','StringBuilder','LinkedList','RingBuffer'}):
+    if not groups.issubset({'ArrayList','ArrayBuffer','HashMap','HashSet','SparseArray','StringBuilder','LinkedList','RingBuffer'}):
         return [],[]
     found=[]
     for c in sorted(root.rglob('*.c')):
@@ -170,7 +173,7 @@ def from_source(cc, folder, work, members, gaps):
         except (sp.CalledProcessError,ValueError):
             continue
         # Preserve implementation, headers and notice for this source-built component.
-        source=Path('app/src/main/assets/cb6k-source')
+        source=Path('app/src/main/assets/cb6l-source')
         source.mkdir(parents=True,exist_ok=True)
         note=f'Helper source https://github.com/{repo} at {rev}\n'
         for c in candidates:
@@ -189,9 +192,9 @@ def from_source(cc, folder, work, members, gaps):
         say('Compiled actual collection helpers from '+repo+' @ '+rev)
         return
     raise RuntimeError('No verified native provider for '+', '.join(sorted(gaps))+
-                       '. Read CB6K-link.txt. No APK was issued.')
+                       '. Read CB6L-link.txt. No APK was issued.')
 
-def optional_winlator(apk,folder,work,deficit):
+def optional_winlator(apk,folder,work,deficit,sysroot=None):
     # If not already required by the renderer, consider the matching APK only.
     # Never import a different standalone Winlator release or the Bionic core.
     with ZipFile(apk) as z:
@@ -199,28 +202,34 @@ def optional_winlator(apk,folder,work,deficit):
         dest=work/'candidate'/WIN
         dest.parent.mkdir(exist_ok=True)
         dest.write_bytes(z.read(deps.ARCH+WIN))
-        if not (deficit & symbols(dest)[1]): return False
         try:
             deps.resolve(z,dest.parent,roots=(WIN,))
-            edges(dest)
+            elf_versions.prepare_winlator(dest,sysroot,say)
+            candidate=closure(dest.parent,[WIN])
+            if not (deficit & candidate[WIN][1]):
+                say('No needed helpers in the optional Winlator candidate')
+                return False
             for lib in dest.parent.glob('*.so'):
                 if (folder/lib.name).exists() and (folder/lib.name).read_bytes()!=lib.read_bytes():
                     raise ValueError('Conflicting library: '+lib.name)
             for lib in dest.parent.glob('*.so'):
                 if not (folder/lib.name).exists(): shutil.copyfile(lib,folder/lib.name)
-        except ValueError as exc:
+        except (ValueError,sp.CalledProcessError) as exc:
             say('Skipping optional Winlator library: '+str(exc))
             return False
     return True
 
-def build(apk, folder, work, cc):
+def build(apk, folder, work, cc, sysroot=None):
     say('Inspecting the Vortek load group before compiling the emulator')
     members=ENTRY.copy()
+    if (folder/WIN).is_file():
+        # Mandatory here, so a bad copy cannot simply be omitted.
+        elf_versions.prepare_winlator(folder/WIN,sysroot,say)
     files=closure(folder,members)
     for name,(need,give) in files.items():
         say(f'{name} needs={sorted(need)} supplies={sorted(give)}')
     gaps=missing(files)
-    if gaps and WIN not in files and optional_winlator(apk,folder,work,gaps):
+    if gaps and WIN not in files and optional_winlator(apk,folder,work,gaps,sysroot):
         members.append(WIN)
         files=closure(folder,members)
         gaps=missing(files)
@@ -236,7 +245,20 @@ if __name__=='__main__':
     apk,folder,work,ndk=map(Path,sys.argv[1:])
     compiler=ndk/'toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang'
     try:
-        build(apk,folder,work,[str(compiler)])
+        sysroot=compiler.parent.parent/'sysroot/usr/lib/aarch64-linux-android/31'
+        if not (sysroot/'libc.so').is_file():
+            raise RuntimeError('Missing API 31 AArch64 NDK stubs')
+        build(apk,folder,work,[str(compiler)],sysroot)
     except Exception as exc:
         say(f'Preflight failed: {type(exc).__name__}: {str(exc)[:650]}')
         raise
+    finally:
+        # Retain linkage metadata for troubleshooting, even if the donor was rejected.
+        if 'RUNNER_TEMP' in os.environ:
+            for tag,path in [('donor',work/'candidate'/WIN),('winlator',folder/WIN),
+                             ('renderer',folder/RENDER),('group',folder/GROUP)]:
+                if not path.is_file():
+                    continue
+                with (Path(os.environ['RUNNER_TEMP'])/('CB6L-'+tag+'.txt')).open('w') as report:
+                    sp.run(['readelf','-W','-d','-V','--dyn-syms',str(path)],
+                           stdout=report,stderr=sp.STDOUT,check=False)

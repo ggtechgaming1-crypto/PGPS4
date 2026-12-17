@@ -28,7 +28,7 @@ def dynamic(path):
     info = subprocess.check_output(["readelf","-W","-d",str(path)],text=True,env={**os.environ,"LC_ALL":"C"})
     needs = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]",info)
     soname = re.search(r"\(SONAME\).*?\[([^\]]+)\]",info)
-    print(f"CB6J {path.name} SONAME={soname[1] if soname else '-'} needs={','.join(needs) or '-'}",flush=True)
+    print(f"CB6L {path.name} SONAME={soname[1] if soname else '-'} needs={','.join(needs) or '-'}",flush=True)
     return needs
 
 def resolve(archive, folder, *, allow_stub=False, roots=ROOTS):
@@ -54,7 +54,7 @@ def resolve(archive, folder, *, allow_stub=False, roots=ROOTS):
             if count != 1:
                 raise ValueError(f"duplicate library {entry}")
             dst.write_bytes(archive.read(entry))
-            print(f"CB6J {origin} -> {lib}")
+            print(f"CB6L {origin} -> {lib}")
         for dep in dynamic(dst):
             pending.append((dep,lib))
     if missing:
@@ -69,7 +69,7 @@ def resolve(archive, folder, *, allow_stub=False, roots=ROOTS):
     methods = ("initVulkanWrapper","createVkContext","destroyVkContext","handleExtraDataRequest","nativeGetHardwareBufferPtr")
     absent = [name for name in methods if prefix+name not in symbols]
     if absent:
-        print("CB6J check runtime JNI registration for", ", ".join(absent), "JNI_OnLoad present:", "JNI_OnLoad" in symbols)
+        print("CB6L check runtime JNI registration for", ", ".join(absent), "JNI_OnLoad present:", "JNI_OnLoad" in symbols)
     print("Verified Android dependency names for",len(seen),"libraries")
     return True
 

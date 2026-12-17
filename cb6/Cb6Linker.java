@@ -8,7 +8,7 @@ public final class Cb6Linker {
     private Cb6Linker() {}
 
     private static volatile boolean ready;
-    private static final String[] ENTRIES = {"cb6k_group", "vortekrenderer", "bachata_xserver"};
+    private static final String[] ENTRIES = {"cb6l_group", "vortekrenderer", "bachata_xserver"};
 
     // Return an empty string on success. Do not memoize a failed attempt.
     public static synchronized String check() {
