@@ -303,7 +303,17 @@ fun GamePlayScreen(
 
                     HorizontalDivider(color = Color(0x33FFFFFF))
 
-                    if (titleId != "global" && titleId != "CUSA00000") {
+                    val cbMode = GameConfigManager.captainMode(screenCtx, titleId)
+                    if (cbMode != "Off") {
+                        Text("Captain Blood • Test $cbMode", color = Color.White)
+                        Button(onClick = {
+                            val report = screenCtx.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
+                                .getString("report", "Waiting for runtime")
+                            val cm = screenCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Captain Blood", report))
+                            Toast.makeText(screenCtx, "Report copied", Toast.LENGTH_SHORT).show()
+                        }) { Text("Copy test report") }
+                    } else if (titleId != "global" && titleId != "CUSA00000") {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Compatibility • This game", color = Color.White,
                                 fontSize = 13.sp, modifier = Modifier.weight(1f))

@@ -605,6 +605,7 @@ class MainActivity : ComponentActivity() {
         gameSessionLogState.value = GameBootManager.getBridgeLogText()
         fexBridgeNoteState.value = "FEX CPU Bridge: Checking..."
         setImmersiveGameplayMode(true)
+        GameConfigManager.identifyGame(bin)
         playingBinState.value = bin
     }
 

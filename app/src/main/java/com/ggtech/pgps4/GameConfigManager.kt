@@ -115,6 +115,13 @@ object GameConfigManager {
             patchShaders = bool("patchShaders", false)
         )
         // Never persist these overrides into the user's global profile.
+        val cb = captainMode(context, titleId)
+        if (cb == "A" || cb == "B") return base.copy(
+            readbacks = true, readbacksMode = 2, readbackLinearImages = false,
+            copyGPUBuffers = cb == "A", directMemoryAccess = false,
+            presentMode = "Fifo", fexTso = true, fexMultiblock = false,
+            fexMaxInst = 2000, fpsLimit = 0, logType = "async"
+        )
         return if (useTitleCompat(context, titleId)) base.copy(
             readbacks = true, readbacksMode = 2, copyGPUBuffers = true,
             directMemoryAccess = false, presentMode = "Fifo", fexTso = true,
@@ -122,7 +129,26 @@ object GameConfigManager {
         ) else base
     }
 
+    // Match SFO metadata, never guess from a shared eboot.bin filename.
+    @Volatile private var captainKey: String? = null
+    fun identifyGame(bin: Ps4BinaryInfo) {
+        val name = bin.sfoTitle.orEmpty().lowercase(java.util.Locale.ROOT)
+            .filter { it.isLetterOrDigit() }
+        captainKey = if (name == "captainblood") GameBootManager.titleKey(bin) else null
+    }
+    fun captainChoice(context: Context): String =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("cb_test_v1", "A") ?: "A"
+    fun setCaptainChoice(context: Context, value: String) {
+        require(value in listOf("A", "B", "Off"))
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString("cb_test_v1", value).apply()
+    }
+    fun captainMode(context: Context, titleId: String): String =
+        if (titleId != "global" && titleId == captainKey) captainChoice(context) else "Off"
+
     fun useTitleCompat(context: Context, titleId: String): Boolean =
+        captainMode(context, titleId) != "Off" ||
         titleId.isNotBlank() && titleId != "global" &&
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getBoolean("compat_title_$titleId", false)
@@ -313,7 +339,7 @@ object GameConfigManager {
         val dispMode = if (cfg.displayMode in listOf("Fit", "Stretch", "Crop")) cfg.displayMode else "Fit"
         val mainLog = isMainSystemLogEnabled(context)
         val gpuLog = isGpuDriverLogEnabled(context)
-        val anyLog = mainLog || gpuLog
+        val anyLog = mainLog || gpuLog || captainMode(context, titleId) != "Off"
         val isSyncLog = cfg.logType.equals("sync", true)
         val audioOrd = if (cfg.audioBackend.equals("OpenAL", true)) 1 else 0
 
@@ -483,6 +509,7 @@ object GameConfigManager {
                 val mainLogOn = isMainSystemLogEnabled(context)
                 val gpuLogOn = isGpuDriverLogEnabled(context)
                 val targetLogFilter = when {
+                    captainMode(context, titleId) != "Off" -> "\"*:Warning Render.Vulkan:Info\""
                     mainLogOn -> "\"*:Warning Loader:Info Render.Vulkan:Info\""
                     gpuLogOn -> "\"*:Critical Render.Vulkan:Info Render:Warning\""
                     else -> "\"*:Critical\""

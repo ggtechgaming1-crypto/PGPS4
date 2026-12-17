@@ -257,6 +257,26 @@ fun GraphicsSettingsTab(context: Context) {
                     GameConfigManager.setThermalProfile(context, "compat")
                     statusMsg = "Compatibility enabled. Restart game."
                 }) { Text(if (thermalProfile == "compat") "✓ Compatibility" else "Compatibility") }
+                var testMode by remember { mutableStateOf(GameConfigManager.captainChoice(context)) }
+                Text("Captain Blood • Test $testMode", fontWeight = FontWeight.Bold)
+                Text("A copies GPU buffers. B skips copies. Off restores normal settings. Restart game after changing.", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("A", "B", "Off").forEach { mode ->
+                        OutlinedButton(onClick = {
+                            GameConfigManager.setCaptainChoice(context, mode)
+                            testMode = mode
+                        }) { Text(if (testMode == mode) "✓ $mode" else mode) }
+                    }
+                }
+                OutlinedButton(onClick = {
+                    val report = context.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
+                        .getString("report", null)
+                    if (report != null) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Captain Blood", report))
+                    }
+                    android.widget.Toast.makeText(context, if (report == null) "No test report" else "Report copied", android.widget.Toast.LENGTH_SHORT).show()
+                }) { Text("Copy last Captain Blood report") }
                 val thermalDesc = when (thermalProfile) {
                     "compat" -> "60 Hz VBlank • No FPS hook or frame generation. FPS may be unavailable. Choose Balanced to restore saved timing."
                     "cool" -> "30 FPS target if supported • Frame generation off"

@@ -350,7 +350,8 @@ object GameBootManager {
             resetFpsTracker()
             val titleCompat = GameConfigManager.useTitleCompat(ctx, safeId)
             val thermalProfile = if (titleCompat) "compat" else GameConfigManager.getThermalProfile(ctx)
-            val wantAnyLog = mainSystemLogEnabled || gpuDriverLogEnabled
+            val cb = GameConfigManager.captainMode(ctx, safeId)
+            val wantAnyLog = mainSystemLogEnabled || gpuDriverLogEnabled || cb != "Off"
             val vblankFreq = GameConfigManager.getEffectiveVblankFrequency(ctx, safeId)
             val fgMode = GameConfigManager.getEffectiveFrameGenMode(ctx, safeId)
             val targetHz = GameConfigManager.frameGenTargetHz(vblankFreq, fgMode)
@@ -499,6 +500,8 @@ object GameBootManager {
         argvList.add("--game")
         argvList.add(ebootFile.absolutePath)
         val argv = argvList.toTypedArray()
+            val probe = if (cb != "Off") CaptainProbe(ctx, safeId, cb, vkLabel.substringBefore(" ("),
+                "${bootCfg.windowWidth}x${bootCfg.windowHeight}") else null
             BionicRuntimeClient.start(
                 context = ctx,
                 surface = surface,
@@ -507,6 +510,7 @@ object GameBootManager {
                 workDir = runtimeRoot.absolutePath,
                 initialFpsLimit = effectivePacerFps,
                 onLog = { line ->
+                    probe?.record(line)
                     if (line.contains("regmem_stall")) lastWaitMs = android.os.SystemClock.elapsedRealtime()
                     if (line.startsWith("PGPS4_SC_FPS=")) {
                         onSwapchainFpsSample(line.substringAfter("PGPS4_SC_FPS="))
@@ -522,6 +526,7 @@ object GameBootManager {
                     }
                 },
                 onExit = { code ->
+                    probe?.record("exit=$code")
                     runtimeExitCode = code
                     fexOutputNote = "Bionic shadPS4 exited (code=$code)"
                     appendBridgeLog("[PGPS4-BIONIC] Process exited with code $code")
@@ -809,5 +814,41 @@ object GameBootManager {
             NativeRuntimeBridge.updatePadState(mask, lxB, lyB, rxB, ryB, l2B, r2B)
             NativeRuntimeBridge.pushSessionPad(mask, lxB, lyB, rxB, ryB, l2B, r2B)
         } catch (_: Exception) {}
+    }
+}
+
+// Bounded summary of observable native events. No file paths or button history.
+private class CaptainProbe(context: Context, id: String, mode: String, driver: String, output: String) {
+    private val prefs = context.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
+    private val start = android.os.SystemClock.elapsedRealtime()
+    private val header = "Captain Blood / $id / $mode / $output / $driver / ${android.os.Build.MODEL} / ${System.currentTimeMillis()}"
+    private var lastSave = -3000L
+    private var present = "?"
+    private var wait = "-"
+    private var waits = 0
+    private var trims = 0
+    private var fault = "-"
+    init { save(0L) }
+    private fun save(ms: Long) {
+        lastSave = ms
+        prefs.edit().putString("report", "$header\nObserved at ${ms}ms, presentId=$present, wait logs=$waits, memory trims=$trims\nLast wait: $wait\nStatus: $fault").apply()
+    }
+    @Synchronized fun record(line: String) {
+        var urgent = false
+        when {
+            "regmem_stall" in line -> {
+                wait = line.substringAfter("regmem_stall").take(200)
+                waits++
+                urgent = waits == 1
+            }
+            "FRAME_SLOT_ACQUIRE" in line -> present = line.substringAfter("presentId=", "?").substringBefore(' ')
+            "low system memory" in line -> trims++
+            "VK_ERROR_DEVICE_LOST" in line -> { fault = "VK_ERROR_DEVICE_LOST"; urgent = true }
+            "VK_ERROR_OUT_OF" in line -> { fault = "Vulkan allocation error"; urgent = true }
+            line.startsWith("exit=") -> { fault = "$fault $line"; urgent = true }
+            else -> return
+        }
+        val ms = android.os.SystemClock.elapsedRealtime() - start
+        if (urgent || ms - lastSave >= 2000L) save(ms)
     }
 }
