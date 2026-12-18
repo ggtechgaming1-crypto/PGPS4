@@ -77,6 +77,11 @@ internal object Cb6Runtime {
         var driverTag = "-"
         var link = "not checked"
         var pm4 = 0
+        private var growths = 0
+        private var holds = 0
+        private var copies = 0
+        private var drops = 0
+        private val images = java.util.ArrayDeque<String>()
         var frames = 0
         var lastFrame = 0L
         var lastSave = -3000L
@@ -84,12 +89,14 @@ internal object Cb6Runtime {
             val ms = SystemClock.elapsedRealtime() - start
             if (!force && ms - lastSave < 2000L) return
             lastSave = ms
-            val msg = "PGPS4 CB6M / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
+            val msg = "PGPS4 CB6N / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
                 "Stage=$stage / ms=$ms / Vortek frames=$frames lastFrameMs=$lastFrame / type0 lines=$pm4\n" +
                 "$settings\n$core\n$emit\n$seen\nLast gfx=$waitLine\nLast compute=$lastComputeWait\n" +
                 "JNI=$link\nDriver=$driverTag\nDetail=$issue / End=$stopReason" +
                 (if (disconnectMs >= 0) "\nVortek EOF at ${disconnectMs}ms" else "") +
                 (if (endMs >= 0) "\nCore exit observed at ${endMs}ms" else "") +
+                (if (watchEarlyExit) "\nImage events logged: grow=$growths hold=$holds copy=$copies drop=$drops" else "") +
+                (if (images.isEmpty()) "" else "\n" + images.joinToString("\n")) +
                 (if (critical.isNotEmpty()) "\nFirst critical=$critical" else "")
             val edit = prefs.edit().putString("report", msg)
                 .putInt("host_pid", android.os.Process.myPid())
@@ -107,6 +114,22 @@ internal object Cb6Runtime {
             var persistNow = false
             if (watchEarlyExit) {
                 val elapsed = SystemClock.elapsedRealtime() - start
+                if (line.startsWith("CB6_COPY ") || line.startsWith("CB6_DROP ") ||
+                    line.startsWith("CB6_HOLD ") || line.startsWith("CB6_GROW ") ||
+                    line.startsWith("CB6_FAIL ")) {
+                    val failed = line.startsWith("CB6_FAIL ")
+                    when {
+                        line.startsWith("CB6_GROW ") -> growths++
+                        line.startsWith("CB6_HOLD ") -> holds++
+                        line.startsWith("CB6_COPY ") -> copies++
+                        line.startsWith("CB6_DROP ") -> drops++
+                        failed && critical.isEmpty() -> critical = "${elapsed}ms ${line.take(140)}"
+                    }
+                    if (images.size == 8) images.removeFirst()
+                    images.addLast("${elapsed}ms ${line.take(140)}")
+                    save(failed || images.size == 1 || elapsed - lastSave >= 100L, failed)
+                    return
+                }
                 if (line.startsWith("CB6_STAGE Vortek client closed EOFException")) disconnectMs = elapsed
                 if (line.startsWith("CB6_END Core exited ")) {
                     endMs = elapsed
@@ -220,11 +243,11 @@ internal object Cb6Runtime {
             log("CB6_STAGE Checking Vortek and X11")
             val error = Cb6Linker.check()
             log("CB6_LINK " + error.ifEmpty { "Vortek + X11 loaded" })
-            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6M report" }
+            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6N report" }
             operation = "Driver selection"
             val driver = GameConfigManager.getActiveTurnipFile(ctx)
             check(RuntimeEngine.getDriverMode(ctx) == "turnip" && driver != null) {
-                "CB6M needs your Turnip ZIP. Import and select it in Graphics."
+                "CB6N needs your Turnip ZIP. Import and select it in Graphics."
             }
             log("CB6_DRIVER " + (driver.parentFile?.name ?: driver.name).replace(Regex("[^A-Za-z0-9._-]"), "_"))
             log("CB6_STAGE Preparing private core")
@@ -282,6 +305,8 @@ internal object Cb6Runtime {
                     "--game", game.ebootFile.absolutePath)
                     .directory(home).redirectErrorStream(true)
                 pb.environment().apply {
+                    remove("CB6_IMAGE_TRACE")
+                    if (s.report.watchEarlyExit) put("CB6_IMAGE_TRACE", "1")
                     remove("LD_PRELOAD")
                     remove("LD_LIBRARY_PATH")
                     put("HOME",home.absolutePath)

@@ -17,6 +17,7 @@ bash runtime/scripts/install-debian-runtime-deps.sh
 apt-get install -y --no-install-recommends xkb-data libvulkan-dev:arm64 nasm perl python3-setuptools libgl-dev:arm64
 CB6_BASELINE=1 python3 /cb6/test_marker.py .
 git apply /cb6/core.patch
+python3 /cb6/test_images.py .
 git diff --check
 python3 /cb6/test_marker.py .
 python3 /cb6/test_pm4.py .
@@ -34,6 +35,9 @@ unzip -p "$assets/runtime.zip" host/shadps4-arm64-fex > /tmp/cb6-core
 readelf -h /tmp/cb6-core | grep 'AArch64'
 grep -aFq 'CB6_CORE be6bc2e marker-nop-v1' /tmp/cb6-core
 grep -aFq 'CB6_CONSUMED words=' /tmp/cb6-core
+grep -aFq 'CB6_HOLD ' /tmp/cb6-core
+unzip -p "$assets/runtime.zip" host/lib/libvulkan_vortek.so > /tmp/cb6-client.so
+grep -aFq 'CB6_COPY ' /tmp/cb6-client.so
 cp "$assets/runtime.zip" "$assets/manifest.json" "$jni/libbachata_host_loader.so" /out/
 cp -r LICENSES /out/
 cp NOTICE.android-runtime.md /out/
