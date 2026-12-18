@@ -25,7 +25,7 @@ with ZipFile(sys.argv[1]) as apk:
         for name in ['host/libc.so.6','host/lib/libvulkan_vortek.so','host/shadps4-arm64-fex']:
             if not runtime.getinfo(name).file_size: raise ValueError(name)
         exe=runtime.read('host/shadps4-arm64-fex')
-        if b'CB6_HOLD ' not in exe or b'CB6_COPY ' not in runtime.read('host/lib/libvulkan_vortek.so'):
+        if b'CB6_MIP ' not in exe or b'CB6_HOLD ' not in exe or b'CB6_COPY ' not in runtime.read('host/lib/libvulkan_vortek.so'):
             raise ValueError("Stale CB6 runtime or Vortek client")
         if exe[:4]!=b'\x7fELF' or exe[18:20]!=b'\xb7\x00' or b'CB6_CORE be6bc2e marker-nop-v1' not in exe or b'CB6_CONSUMED words=' not in exe:
             raise ValueError("Missing ARM64 CB6 executable")

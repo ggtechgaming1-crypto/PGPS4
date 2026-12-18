@@ -60,7 +60,7 @@ internal object Cb6Runtime {
         val prefs = ctx.getSharedPreferences("cb_diagnostics", Context.MODE_PRIVATE)
         val start = SystemClock.elapsedRealtime()
         val startedWall = System.currentTimeMillis()
-        val watchEarlyExit = title.equals("CUSA50160", ignoreCase = true)
+        val watchEarlyExit = Cb6GameColors.titleKey(title) == "CUSA50160"
         var critical = ""
         var needAssertionText = false
         var disconnectMs = -1L
@@ -77,6 +77,10 @@ internal object Cb6Runtime {
         var driverTag = "-"
         var link = "not checked"
         var pm4 = 0
+        private var uploaded = 0
+        private var staged = 0
+        private var direct = 0
+        private var lastMip = "-"
         private var growths = 0
         private var holds = 0
         private var copies = 0
@@ -89,13 +93,13 @@ internal object Cb6Runtime {
             val ms = SystemClock.elapsedRealtime() - start
             if (!force && ms - lastSave < 2000L) return
             lastSave = ms
-            val msg = "PGPS4 CB6N / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
+            val msg = "PGPS4 CB6P / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
                 "Stage=$stage / ms=$ms / Vortek frames=$frames lastFrameMs=$lastFrame / type0 lines=$pm4\n" +
                 "$settings\n$core\n$emit\n$seen\nLast gfx=$waitLine\nLast compute=$lastComputeWait\n" +
                 "JNI=$link\nDriver=$driverTag\nDetail=$issue / End=$stopReason" +
                 (if (disconnectMs >= 0) "\nVortek EOF at ${disconnectMs}ms" else "") +
                 (if (endMs >= 0) "\nCore exit observed at ${endMs}ms" else "") +
-                (if (watchEarlyExit) "\nImage events logged: grow=$growths hold=$holds copy=$copies drop=$drops" else "") +
+                (if (watchEarlyExit) "\nImage events logged: grow=$growths hold=$holds copy=$copies drop=$drops\nMip growth upload=$uploaded staged=$staged direct=$direct\n$lastMip" else "") +
                 (if (images.isEmpty()) "" else "\n" + images.joinToString("\n")) +
                 (if (critical.isNotEmpty()) "\nFirst critical=$critical" else "")
             val edit = prefs.edit().putString("report", msg)
@@ -114,6 +118,16 @@ internal object Cb6Runtime {
             var persistNow = false
             if (watchEarlyExit) {
                 val elapsed = SystemClock.elapsedRealtime() - start
+                if (line.startsWith("CB6_MIP ")) {
+                    lastMip = "${elapsed}ms ${line.take(155)}"
+                    when {
+                        "path=upload " in line -> uploaded++
+                        "path=staged " in line -> staged++
+                        "path=direct " in line -> direct++
+                    }
+                    save(uploaded + staged + direct == 1 || elapsed - lastSave >= 100L)
+                    return
+                }
                 if (line.startsWith("CB6_COPY ") || line.startsWith("CB6_DROP ") ||
                     line.startsWith("CB6_HOLD ") || line.startsWith("CB6_GROW ") ||
                     line.startsWith("CB6_FAIL ")) {
@@ -243,11 +257,11 @@ internal object Cb6Runtime {
             log("CB6_STAGE Checking Vortek and X11")
             val error = Cb6Linker.check()
             log("CB6_LINK " + error.ifEmpty { "Vortek + X11 loaded" })
-            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6N report" }
+            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6P report" }
             operation = "Driver selection"
             val driver = GameConfigManager.getActiveTurnipFile(ctx)
             check(RuntimeEngine.getDriverMode(ctx) == "turnip" && driver != null) {
-                "CB6N needs your Turnip ZIP. Import and select it in Graphics."
+                "CB6P needs your Turnip ZIP. Import and select it in Graphics."
             }
             log("CB6_DRIVER " + (driver.parentFile?.name ?: driver.name).replace(Regex("[^A-Za-z0-9._-]"), "_"))
             log("CB6_STAGE Preparing private core")
@@ -306,7 +320,11 @@ internal object Cb6Runtime {
                     .directory(home).redirectErrorStream(true)
                 pb.environment().apply {
                     remove("CB6_IMAGE_TRACE")
-                    if (s.report.watchEarlyExit) put("CB6_IMAGE_TRACE", "1")
+                    remove("CB6_CAPTAIN_MIPS")
+                    if (s.report.watchEarlyExit) {
+                        put("CB6_IMAGE_TRACE", "1")
+                        put("CB6_CAPTAIN_MIPS", "1")
+                    }
                     remove("LD_PRELOAD")
                     remove("LD_LIBRARY_PATH")
                     put("HOME",home.absolutePath)

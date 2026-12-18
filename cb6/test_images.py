@@ -51,7 +51,7 @@ patch('src/common/slot_vector.h',stable)
 tc='src/video_core/texture_cache/'
 patch(tc+'texture_cache.h',lambda s: change(change(s,'Common::SlotVector<Image> slot_images;', 'Common::SlotVector<Image, true> slot_images;'),'    void DeleteImage(ImageId image_id);','''    void DeleteImage(ImageId image_id);
     void RetireImage(ImageId image_id, u64 uid);'''))
-patch(tc+'image.h',lambda s:change(s,'    u64 tick_accessed_last{};','    u64 tick_accessed_last{};\n    u64 last_barrier_tick{};'))
+patch(tc+'image.h',lambda s:change(s,'    u64 tick_accessed_last{};','    u64 tick_accessed_last{};\n    u64 last_barrier_tick{};\n    bool has_image_copy{};'))
 patch(tc+'image.cpp',lambda s:change(s,'    auto& last_state = backing->state;', '''    // A transfer may reuse an already transitioned image. Record the use
     // before the no-barrier fast path, even for an unchanged layout.
     last_barrier_tick = scheduler->CurrentTick();
@@ -106,3 +106,62 @@ with TemporaryDirectory() as d:
  (t/'retire.inc').write_text(code[i:code.index('\n}',i)+2])
  sp.run(['g++','-std=c++20','-I'+str(t),'-I'+str(root/'src'),str(Path(__file__).with_suffix('.cpp')),'-o',str(t/'test')],check=True)
  sp.run([str(t/'test')],check=True)
+
+# Captain Blood only. Keep the original path for any unsupported shape.
+mips = Path(__file__).with_name('test_mips.h')
+(root/tc/'cb6_mips.h').write_bytes(mips.read_bytes())
+decl = 'CopyImageWithBuffer(Image& src_image, vk::Buffer buffer, u64 offset)'
+patch(tc+'image.h',lambda s:change(s, decl, decl[:-1]+', bool separate_mips = false)'))
+def staged(s):
+ # CopyMip and Resolve may not set GpuModified. Do not lose their results on growth.
+ for signature in ('void Image::CopyMip(', 'void Image::Resolve(', 'void Image::CopyImage(', 'void Image::CopyImageWithBuffer('):
+  i=s.index('{',s.index(signature))+1
+  s=s[:i]+'\n    has_image_copy = true;'+s[i:]
+ s=change(s, decl, decl[:-1]+', bool separate_mips)')
+ start=s.index('void Image::CopyImageWithBuffer(')
+ stop=s.index('void Image::CopyMip(', start)
+ body=change(s[start:stop], '.bufferOffset = offset,',
+    '.bufferOffset = offset + (separate_mips ? src_info.mips_layout[mip].offset : 0),')
+ return s[:start]+body+s[stop:]
+patch(tc+'image.cpp',staged)
+
+def expansion(s):
+ inc='#include "video_core/texture_cache/texture_cache.h"'
+ s=change(s, inc, inc+'\n#include "video_core/texture_cache/cb6_mips.h"')
+ return change(s, '''    RefreshImage(new_image);
+    new_image.CopyImage(src_image);''', r'''    RefreshImage(new_image);
+    static const bool captain = std::getenv("CB6_CAPTAIN_MIPS") != nullptr;
+    if (!captain) {
+        new_image.CopyImage(src_image);
+    } else {
+        const bool preserve = src_image.has_image_copy || True(src_image.flags & ImageFlagBits::GpuModified) ||
+            src_image.usage.render_target || src_image.usage.depth_target ||
+            src_image.usage.storage || src_image.usage.vo_surface || src_image.binding.is_target;
+        const auto& scratch = buffer_cache.GetUtilityBuffer(MemoryUsage::DeviceLocal);
+        const bool uploaded = False(new_image.flags & ImageFlagBits::Dirty) &&
+            src_image.backing && new_image.backing &&
+            src_image.backing->image.image_ci.format == src_image.info.pixel_format &&
+            new_image.backing->image.image_ci.format == new_image.info.pixel_format;
+        const auto path = Cb6Mip::Select(src_image.info, new_image.info, uploaded,
+                                         preserve, scratch.SizeBytes());
+        static thread_local unsigned logged{};
+        if (++logged <= 384) {
+            const char* label = path == Cb6Mip::Path::Upload ? "upload" :
+                                path == Cb6Mip::Path::Staged ? "staged" : "direct";
+            std::fprintf(stderr, "CB6_MIP path=%s levels=%u->%u gpu=%d format=%u uid=%llu->%llu\n",
+                label, src_image.info.resources.levels, new_image.info.resources.levels,
+                int(preserve), static_cast<unsigned>(new_image.info.pixel_format),
+                static_cast<unsigned long long>(src_image.image_uid),
+                static_cast<unsigned long long>(new_image.image_uid));
+        }
+        if (path == Cb6Mip::Path::Staged) {
+            new_image.CopyImageWithBuffer(src_image, scratch.Handle(), 0, true);
+        } else if (path == Cb6Mip::Path::Direct) {
+            new_image.CopyImage(src_image);
+        }
+    }''')
+patch(tc+'texture_cache.cpp',expansion)
+with TemporaryDirectory() as d:
+ binary=Path(d)/'mips'
+ sp.run(['g++','-std=c++20',str(mips.with_suffix('.cpp')),'-o',str(binary)],check=True)
+ sp.run([str(binary)],check=True)

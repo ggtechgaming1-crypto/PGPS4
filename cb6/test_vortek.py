@@ -37,7 +37,7 @@ edit('DestroyImage', '    VT_CALL_LOCK();', '''    if (!image) return;
     VT_CALL_LOCK();''')
 edit('DestroyImage', '    VkObject_free(imageObject);', r'''    if (getenv("CB6_IMAGE_TRACE")) {
         static unsigned drops;
-        if (++drops <= 128)
+        if (++drops <= 384)
             fprintf(stderr, "CB6_DROP n=%u image=%06x\n", drops, (unsigned)(imageObject->id & 0xffffffu));
     }
     VkObject_free(imageObject);''')
@@ -53,11 +53,11 @@ edit('EndCommandBuffer', '    vt_send(serverRing, REQUEST_CODE_VK_END_COMMAND_BU
 edit('CmdCopyImage', '    CommandBatch* batch = commandBufferObject->tag;', r'''    if (getenv("CB6_IMAGE_TRACE")) {
         static unsigned copies;
         const unsigned n = __atomic_add_fetch(&copies, 1u, __ATOMIC_RELAXED);
-        if (n <= 256)
+        if (n <= 384)
             fprintf(stderr, "CB6_COPY n=%u src=%06x dst=%06x regions=%u\n", n,
                     (unsigned)(srcImageObject->id & 0xffffffu),
                     (unsigned)(dstImageObject->id & 0xffffffu), regionCount);
     }
     CommandBatch* batch = commandBufferObject->tag;''')
 path.write_text('#include <stdio.h>\n#include <stdlib.h>\n' + src)
-print('CB6N staged Vortek image and batch checks')
+print('CB6P staged Vortek image and batch checks')
