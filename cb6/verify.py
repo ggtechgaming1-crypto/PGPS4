@@ -18,6 +18,9 @@ with ZipFile(sys.argv[1]) as apk:
         except Exception as exc:
             say(f'Final APK failed verification: {exc}')
             raise
+    from vortek_timeline import verify as verify_timeline
+    verify_timeline(apk.read('lib/arm64-v8a/libvortekrenderer.so'))
+    print("CB6Q final APK timeline verified")
     data=apk.read('assets/cb6/runtime.zip')
     if sha256(data).hexdigest()!=apk.read('assets/cb6/version.txt').decode().strip():
         raise ValueError("Runtime hash mismatch")

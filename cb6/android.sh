@@ -119,6 +119,7 @@ with ZipFile(sys.argv[1]) as source:
         except (BadZipFile, RuntimeError, ValueError):
             print('Skipped unreadable optional driver',filename)
 DRIVERS
+python3 cb6/vortek_timeline.py "$out/libvortekrenderer.so"
 for lib in "$out"/*.so; do
   readelf -h "$lib" | grep 'AArch64'
 done

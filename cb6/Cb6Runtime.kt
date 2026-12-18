@@ -93,7 +93,7 @@ internal object Cb6Runtime {
             val ms = SystemClock.elapsedRealtime() - start
             if (!force && ms - lastSave < 2000L) return
             lastSave = ms
-            val msg = "PGPS4 CB6P / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
+            val msg = "PGPS4 CB6Q / timeline-v1 / $title / glibc ARM64 + Vortek / ${android.os.Build.MODEL}\n" +
                 "Stage=$stage / ms=$ms / Vortek frames=$frames lastFrameMs=$lastFrame / type0 lines=$pm4\n" +
                 "$settings\n$core\n$emit\n$seen\nLast gfx=$waitLine\nLast compute=$lastComputeWait\n" +
                 "JNI=$link\nDriver=$driverTag\nDetail=$issue / End=$stopReason" +
@@ -257,11 +257,11 @@ internal object Cb6Runtime {
             log("CB6_STAGE Checking Vortek and X11")
             val error = Cb6Linker.check()
             log("CB6_LINK " + error.ifEmpty { "Vortek + X11 loaded" })
-            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6P report" }
+            check(error.isEmpty()) { "JNI load failed. See Graphics > Copy CB6Q report" }
             operation = "Driver selection"
             val driver = GameConfigManager.getActiveTurnipFile(ctx)
             check(RuntimeEngine.getDriverMode(ctx) == "turnip" && driver != null) {
-                "CB6P needs your Turnip ZIP. Import and select it in Graphics."
+                "CB6Q needs your Turnip ZIP. Import and select it in Graphics."
             }
             log("CB6_DRIVER " + (driver.parentFile?.name ?: driver.name).replace(Regex("[^A-Za-z0-9._-]"), "_"))
             log("CB6_STAGE Preparing private core")
